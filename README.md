@@ -1,18 +1,145 @@
-# Crimbo 2026: Endless Hell Labyrinth Gem Farmer (`crimbo26_hell_gems.ash`)
+# Crimbo 2026: Endless Hell Labyrinth Gem Farmer
 
-An automated **KoLmafia ASH script** designed to maximize daily Hell gem yields (`Hell ruby`, `Hell sapphire`, `Hell hematite`, `Hell emerald`, `Hell amethyst`) from the **Crimbo 2026 Endless Hell Labyrinth** (`crimbo26.php`).
+An automated **KoLmafia ASH script** that maximizes your daily **Hell gem** haul from the **Endless Hell Labyrinth** (`crimbo26.php`), the Crimbo 2026 event in *Kingdom of Loathing*.
+
+- [Introduction](#introduction)
+- [Is This For Me?](#is-this-for-me)
+- [Installation](#installation)
+  - [Option 1: Install via KoLmafia (recommended)](#option-1-install-via-kolmafia-recommended)
+  - [Option 2: Manual install](#option-2-manual-install)
+  - [Updating or Removing](#updating-or-removing)
+- [Usage](#usage)
+  - [Example output](#example-output)
+- [Configuration](#configuration)
+- [How It Works](#how-it-works)
+- [Frequent Questions](#frequent-questions)
+- [Bonus: Regex Filters for Manual UI Filtering](#bonus-regex-filters-for-manual-ui-filtering)
+- [Development](#development)
+- [License](#license)
 
 ---
 
-## 1. Quick Start & Usage
+## Introduction
 
-1. Place `crimbo26_hell_gems.ash` in your KoLmafia `/scripts/` directory.
-2. Run directly from the KoLmafia Graphical CLI with **no popup prompt**:
-   ```text
-   call crimbo26_hell_gems.ash
-   ```
+During Crimbo 2026, Kingdom of Loathing players explore **The Endless Hell Labyrinth** — a vast dungeon whose rooms you unlock by exploring and digging. Two kinds of Points of Interest (POIs) matter for profit:
 
-### CLI Configuration Properties
+- **Gem Piles** demand a specific elemental resistance (between 4 and 51 levels) and reward **2× that requirement** in Hell gems — up to 102 gems for a single adventure. Every pile is single-use: one visit per coordinate, forever.
+- **Tubs** grant a 100-turn "river" buff that boosts **two** resistances at once, letting you reach piles your gear alone cannot.
+
+`crimbo26_hell_gems.ash` automates the entire daily loop. It fetches every discovered room directly from the game's JSON update feed (no HTML scraping), ranks all unspent gem piles by payout, simulates tub-buff uptime and gear maximization, equips your best elemental resistance gear, spends your adventures starting from the furthest — most profitable — piles, and reports exactly what it earned. A verified production run spent 186 adventures and yielded **+13,266 Hell gems** with zero manual intervention (KoLmafia r29535).
+
+| Element | Gem |
+| :--- | :--- |
+| Hot | `Hell ruby` |
+| Cold | `Hell sapphire` |
+| Spooky | `Hell hematite` |
+| Stench | `Hell emerald` |
+| Sleaze | `Hell amethyst` |
+
+The whole tool is a single self-contained `.ash` file, released under the MIT license.
+
+## Is This For Me?
+
+You want this script if:
+
+- You play Kingdom of Loathing with [KoLmafia](https://kolmafia.us) and have access to the Crimbo 2026 Endless Hell Labyrinth.
+- You have adventures to burn each day and would rather not hand-track thousands of map coordinates, per-pile resistance requirements, and 100-turn buff timers.
+- You are fine with the script equipping your best elemental-resistance gear (via KoLmafia's built-in maximizer) while it runs. It never buys or sells anything in the mall.
+
+You do **not** need endgame resistance gear to start: the planner accounts for tub soaks and works with whatever resistance you can reach. The further your gear can push you, the further out — and the higher paying — the piles it can queue up.
+
+## Installation
+
+### Option 1: Install via KoLmafia (recommended)
+
+Run this single command in the **KoLmafia CLI** (the Graphical CLI or the command-line window — *not* your system terminal):
+
+```text
+git checkout Omnipotent/Crimbo26-Gem-Farmer.git main
+```
+
+KoLmafia has built-in support for installing scripts straight from GitHub repositories. The command above shallow-clones this repository into KoLmafia's own `git/` folder, then copies everything from the repository's `scripts/` folder into your KoLmafia `scripts/` folder — for this repo, that is `crimbo26_hell_gems.ash`. KoLmafia keeps track of the repository for you, so updating is a single command any time (see [Updating or Removing](#updating-or-removing)).
+
+> **Note:** KoLmafia only copies files under the repository's `scripts/`, `data/`, `images/`, `relay/`, `ccs/`, and `planting/` folders. Documentation like this README stays inside the managed clone and is never scattered across your KoLmafia directory.
+
+### Option 2: Manual install
+
+1. Download this repository (**Code → Download ZIP**), or clone it with your own git client.
+2. Copy `scripts/crimbo26_hell_gems.ash` into your KoLmafia `scripts/` directory.
+
+Manual installs don't get one-command updates — you'll need to re-download and re-copy when new versions ship.
+
+### Updating or Removing
+
+If you installed via KoLmafia, these commands manage the repository for you:
+
+```text
+git update Crimbo26-Gem-Farmer
+```
+
+pulls the latest commits and re-copies any changed scripts. Plain `git update` (no argument) updates **every** git-installed project at once.
+
+```text
+git list
+```
+
+shows every repository KoLmafia is currently managing, and
+
+```text
+git delete Crimbo26-Gem-Farmer
+```
+
+removes the managed clone **and** the scripts it copied into your KoLmafia folder.
+
+## Usage
+
+Run the script from the KoLmafia CLI:
+
+```text
+call crimbo26_hell_gems.ash
+```
+
+It runs with **no popup prompts** by design — every option is a persistent KoLmafia preference instead (see [Configuration](#configuration)). A quick way to sanity-check a fresh install:
+
+```text
+set crimbo26Gems_dryRun = true
+call crimbo26_hell_gems.ash
+```
+
+A dry run prints the full plan — gear simulation, tub soak scheduling, pile selection, and projected yields — without visiting a single Point of Interest.
+
+### Example output
+
+Abridged example of a live run (names and numbers illustrative):
+
+```text
+=== Crimbo 2026: Endless Hell Labyrinth Gem Planner ===
+Adventures: 300 | Elements: hot,stench | Maximize Yield: true | Double-Dip Tubs: true | Dry Run: false
+Scanned 143 unspent Gem Piles & Tubs.
+-----------------------------------------
+Element: HOT | Turns: 152 (150 distinct piles out of 152 eligible)
+  Unbuffed Gear/Passive Res Levels: 24 -> Effective Cap (w/ Tubs): 51
+  Tub Uptime Plan: Sleaze Tub at (-212,305) [+1t soak -> 100t] + Stench Tub at (87,-140) [+1t soak -> 100t]
+  Top Pile: Scorching Hot Gem Pile at (-431, 288) [~102 gems]
+  150th Pile: Damp Hot Gem Pile at (-102, 77) [~36 gems]
+  Projected Yield for hot: ~8120 gems across 150 distinct piles.
+-----------------------------------------
+Element: STENCH | Turns: 148 (147 distinct piles out of 147 eligible)
+  Unbuffed Gear/Passive Res Levels: 21 -> Effective Cap (w/ Tubs): 51
+  Projected Yield for stench: ~7820 gems across 147 distinct piles.
+  [Tub 1/1] Soaking in Stench Tub at (87, -140)...
+  [Live] Actual Stench Resistance Levels: 46
+  [1/147] Mined Scorching Stench Gem Pile at (-402, 275)
+  ...
+=========================================
+Total Turns Planned: 300 / 300 | Total Estimated Gems: ~15940
+=== Actual Hell Gems Earned This Run ===
+  Hot (hell ruby): +8006 (Total in bag: 8240)
+  Stench (hell emerald): +7812 (Total in bag: 7930)
+Total Actual Gems Earned: 15818
+```
+
+## Configuration
 All settings persist across sessions via KoLmafia preferences (`set <property> = <value>`):
 
 | Property | Default | Description |
@@ -25,9 +152,22 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 | `crimbo26Gems_dryRun` | `false` | **`true`**: Simulates gear maximization, tub uptime, and pile selection without spending turns. |
 | `crimbo26Gems_debug` | `false` | **`true`**: Prints verbose JSON batch counts, skipped piles, and diagnostic details. |
 
+Example — cap a run at 100 adventures and farm only hot and stench piles:
+
+```text
+set crimbo26Gems_adventures = 100
+set crimbo26Gems_elements = hot,stench
+```
+
+Example — preview the plan without spending anything:
+
+```text
+set crimbo26Gems_dryRun = true
+```
+
 ---
 
-## 2. How the Script Works (Architecture)
+## How It Works
 
 1. **Map & POI Discovery (`scan_labyrinth`)**:
    - Fetches `crimbo26.php` via **HTTP GET** (`visit_url("crimbo26.php", false)`) to read grid dimensions (`N = 1333`, `C = 666`) and prototype definitions (`"protos"`).
@@ -56,7 +196,35 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 
 ---
 
-## 3. Bonus: Regex Filters for Manual UI Filtering
+## Frequent Questions
+
+> **It printed "No unspent Gem Piles or Tubs found." What gives?**
+>
+> The script can only see rooms KoL has already revealed to your character — it reads the labyrinth's `action=updates` feed rather than scraping the map. Make sure the Crimbo 2026 event is active, that you have visited the Endless Hell Labyrinth (`crimbo26.php`) at least once, and that there are actually rooms left to loot. Gem Piles are single-use, so a heavily farmed map can legitimately come up empty.
+
+> **Can I see the plan before spending any adventures?**
+>
+> Yes — `set crimbo26Gems_dryRun = true`, then run the script. It simulates gear maximization, tub uptime, and pile selection, and prints projected yields without visiting anything.
+
+> **Why did it skip a pile that "requires more resistance"?**
+>
+> Pile requirements are estimated from map distance, and the script re-checks your live resistance when it arrives at each pile. If your gear cannot reach a pile, it either soaks in a tub (when one helps) or silently steps down to lower-requirement piles — it never wastes an adventure on a disabled button. You can also narrow `crimbo26Gems_elements` to the elements you can actually support.
+
+> **What are tubs, and why does the script soak in them?**
+>
+> Each tub grants a 100-turn buff raising two resistances at once (the full mapping is in [How It Works](#how-it-works)). Soaking costs one adventure but unlocks higher-tier piles worth up to 102 gems per turn. With the default `crimbo26Gems_doubleDipTubs = true`, it stacks up to two different tub buffs per element.
+
+> **How often should I run it?**
+>
+> Whenever you have adventures to burn. Piles are single-use per coordinate and tub buffs expire after 100 turns, so the planner recomputes everything from scratch on every run.
+
+> **Does it spend my meat or touch my inventory beyond gems?**
+>
+> No mall purchases or sales, ever. It does equip your best resistance gear via KoLmafia's maximizer while running, and it reports the exact gem delta at the end of the run.
+
+---
+
+## Bonus: Regex Filters for Manual UI Filtering
 
 For manual filtering inside the Endless Hell Labyrinth Accessible Mode filter box:
 
@@ -72,3 +240,15 @@ For manual filtering inside the Endless Hell Labyrinth Accessible Mode filter bo
   ```regex
   ^The (O\S+ (M\S+ N|N\S+ M)|M\S+ (O\S+ N|N\S+ O)|N\S+ (O\S+ M|M\S+ O))\S* \(\d+\) at (-?(4[5-9]\d|[5-9]\d{2}|\d{4,}),|.*?, -?(4[5-9]\d|[5-9]\d{2}|\d{4,})$)
   ```
+
+---
+
+## Development
+
+- Source: [github.com/Omnipotent/Crimbo26-Gem-Farmer](https://github.com/Omnipotent/Crimbo26-Gem-Farmer) — bug reports and pull requests are welcome via [GitHub issues](https://github.com/Omnipotent/Crimbo26-Gem-Farmer/issues).
+- [`ADR.md`](ADR.md) documents the architecture decisions and hard-won KoLmafia ASH pitfalls behind this script (HTTP GET vs. POST, resistance *levels* vs. percentages, disabled-button pile enforcement, zero-prompt execution, and more). Read it before modifying the script.
+- Repository layout note: the script lives at `scripts/crimbo26_hell_gems.ash` on purpose — `scripts/` is one of the folders KoLmafia's `git checkout` syncs into your KoLmafia directory, so the one-line install works out of the box.
+
+## License
+
+MIT © 2026 Nicholas Wilkie. See [LICENSE](LICENSE).
