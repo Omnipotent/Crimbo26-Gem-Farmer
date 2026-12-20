@@ -1,0 +1,745 @@
+script "crimbo26_hell_gems.ash";
+// ============================================================================
+// CRIMBO 2026: ENDLESS HELL LABYRINTH GEM & TUB PLANNER (FINAL OPTIMIZED)
+//
+// Run with NO popup prompt:
+//   call crimbo26_hell_gems.ash
+//
+// Optional parameters via KoLmafia properties (set once in CLI):
+//   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
+//   set crimbo26Gems_adventures = 0         (0 = use all available adventures)
+//   set crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
+//   set crimbo26Gems_dryRun = false
+//   set crimbo26Gems_minGemsPerTurn = 0
+//   set crimbo26Gems_doubleDipTubs = true
+//   set crimbo26Gems_debug = false
+// ============================================================================
+
+record LabyNode {
+    string name;
+    string category;   // "pile" or "tub"
+    string element;    // "hot", "cold", "spooky", "stench", "sleaze"
+    int tileIdx;
+    int x;
+    int y;
+    int dist;          // Manhattan distance |x| + |y|
+    int estReqRes;     // Estimated resistance requirement (4..51)
+    string actionUrl;  // crimbo26.php?action=poi&pos=X,Y&page=1
+};
+
+string[string] MAX_STRINGS;
+MAX_STRINGS["hot"]    = "hot res, -tie";
+MAX_STRINGS["cold"]   = "cold res, -tie";
+MAX_STRINGS["spooky"] = "spooky res, -tie";
+MAX_STRINGS["stench"] = "stench res, -tie";
+MAX_STRINGS["sleaze"] = "sleaze res, -tie";
+
+element[string] ELEM_MAP;
+ELEM_MAP["hot"]    = $element[hot];
+ELEM_MAP["cold"]   = $element[cold];
+ELEM_MAP["spooky"] = $element[spooky];
+ELEM_MAP["stench"] = $element[stench];
+ELEM_MAP["sleaze"] = $element[sleaze];
+
+item[string] GEM_ITEM_MAP;
+GEM_ITEM_MAP["hot"]    = to_item("hell ruby");
+GEM_ITEM_MAP["cold"]   = to_item("hell sapphire");
+GEM_ITEM_MAP["spooky"] = to_item("hell hematite");
+GEM_ITEM_MAP["stench"] = to_item("hell emerald");
+GEM_ITEM_MAP["sleaze"] = to_item("hell amethyst");
+
+// Map each tub type to the two resistances it grants:
+// Sleaze Tub -> Waters of Cocytus (Stench + Hot)
+// Stench Tub -> Waters of Pyriphlegethon (Hot + Spooky)
+// Cold Tub   -> Waters of Lethe (Stench + Sleaze)
+// Spooky Tub -> Waters of Styx (Sleaze + Cold)
+// Hot Tub    -> Waters of Acheron (Cold + Spooky)
+string[string] TUB_GRANTS;
+TUB_GRANTS["sleaze"] = "stench,hot";
+TUB_GRANTS["stench"] = "hot,spooky";
+TUB_GRANTS["cold"]   = "stench,sleaze";
+TUB_GRANTS["spooky"] = "sleaze,cold";
+TUB_GRANTS["hot"]    = "cold,spooky";
+
+int abs_val(int n) {
+    return (n < 0) ? -n : n;
+}
+
+string trim_str(string s) {
+    matcher m = create_matcher("^\\s+|\\s+$", s);
+    return replace_all(m, "");
+}
+
+string cap_first(string s) {
+    if (length(s) == 0) return s;
+    return to_upper_case(substring(s, 0, 1)) + substring(s, 1);
+}
+
+int estimate_required_res(int dist) {
+    int est = 4 + (dist / 24);
+    if (est > 51) return 51;
+    if (est < 4) return 4;
+    return est;
+}
+
+int estimate_tub_bonus(int dist) {
+    int bonus = 5 + (dist / 50);
+    if (bonus > 25) return 25;
+    return bonus;
+}
+
+string detect_element(string lowerText) {
+    if (contains_text(lowerText, "hot")) return "hot";
+    if (contains_text(lowerText, "cold")) return "cold";
+    if (contains_text(lowerText, "spooky")) return "spooky";
+    if (contains_text(lowerText, "stench")) return "stench";
+    if (contains_text(lowerText, "sleaze")) return "sleaze";
+    return "";
+}
+
+int active_turns_for_tub_type(string tubElem) {
+    if (tubElem == "sleaze") return have_effect($effect[Waters of Cocytus]);
+    if (tubElem == "stench") return have_effect($effect[Waters of Pyriphlegethon]);
+    if (tubElem == "cold")   return have_effect($effect[Waters of Lethe]);
+    if (tubElem == "spooky") return have_effect($effect[Waters of Styx]);
+    if (tubElem == "hot")    return have_effect($effect[Waters of Acheron]);
+    return 0;
+}
+
+// Compute TRUE unbuffed gear+passive elemental resistance LEVELS (EXCLUDING temporary Crimbo tub buffs!)
+int get_unbuffed_gear_resistance(string elem) {
+    string modName = cap_first(elem) + " Resistance";
+    int curModRes = to_int(numeric_modifier(modName));
+
+    int activeTubMod = 0;
+    if (have_effect($effect[Waters of Cocytus]) > 0)        activeTubMod += to_int(numeric_modifier($effect[Waters of Cocytus], modName));
+    if (have_effect($effect[Waters of Pyriphlegethon]) > 0) activeTubMod += to_int(numeric_modifier($effect[Waters of Pyriphlegethon], modName));
+    if (have_effect($effect[Waters of Lethe]) > 0)          activeTubMod += to_int(numeric_modifier($effect[Waters of Lethe], modName));
+    if (have_effect($effect[Waters of Styx]) > 0)           activeTubMod += to_int(numeric_modifier($effect[Waters of Styx], modName));
+    if (have_effect($effect[Waters of Acheron]) > 0)        activeTubMod += to_int(numeric_modifier($effect[Waters of Acheron], modName));
+
+    maximize(MAX_STRINGS[elem], true);
+    int specModRes = to_int(numeric_modifier("Generated:_spec", modName));
+    if (specModRes == 0) specModRes = curModRes;
+
+    int unbuffedLevels = specModRes - activeTubMod;
+    if (unbuffedLevels < 0) unbuffedLevels = 0;
+    return unbuffedLevels;
+}
+
+int get_live_resistance_levels(string elem) {
+    return to_int(numeric_modifier(cap_first(elem) + " Resistance"));
+}
+
+LabyNode[int] scan_labyrinth(boolean debugMode) {
+    LabyNode[int] nodes;
+    int nodeCount = 0;
+
+    string page = visit_url("crimbo26.php", false);
+    if (!contains_text(page, "loadLive") && !contains_text(page, "Endless Hell Labyrinth")) {
+        string altPage = visit_url("place.php?whichplace=crimbo26_hell", false);
+        if (contains_text(altPage, "loadLive") || contains_text(altPage, "Endless Hell Labyrinth")) {
+            page = altPage;
+        }
+    }
+
+    int N = 1333;
+    int C = 666;
+    matcher gridM = create_matcher("var N = ([0-9]+), C = ([0-9]+)", page);
+    if (find(gridM) && group_count(gridM) >= 2) {
+        N = to_int(group(gridM, 1));
+        C = to_int(group(gridM, 2));
+    }
+
+    string[int] protoKind;
+    string[int] protoName;
+    int protosPos = index_of(page, "\"protos\"");
+    if (protosPos >= 0) {
+        int endLimit = protosPos + 4000;
+        if (endLimit > length(page)) endLimit = length(page);
+        string protosChunk = substring(page, protosPos, endLimit);
+        matcher pM = create_matcher("\"([0-9]+)\":[ ]*\\{\"n\":\"([^\"]*)\",\"i\":\"[^\"]*\",\"k\":\"([^\"]+)\"", protosChunk);
+        while (find(pM) && group_count(pM) >= 3) {
+            int pid = to_int(group(pM, 1));
+            protoName[pid] = group(pM, 2);
+            protoKind[pid] = group(pM, 3);
+        }
+    }
+
+    boolean[int] spentTiles;
+    boolean[int] hiddenTiles;
+    string[int] rawRooms;
+    int rawRoomCount = 0;
+
+    int cursor = 0;
+    int pagesFetched = 0;
+    boolean hasMore = true;
+
+    while (hasMore && pagesFetched < 60) {
+        string updJson = visit_url("crimbo26.php?action=updates&since=" + cursor, false);
+        pagesFetched += 1;
+
+        matcher updProtoM = create_matcher("\"([0-9]+)\":[ ]*\\{\"n\":\"([^\"]*)\",\"i\":\"[^\"]*\",\"k\":\"([^\"]+)\"", updJson);
+        while (find(updProtoM) && group_count(updProtoM) >= 3) {
+            int pid = to_int(group(updProtoM, 1));
+            protoName[pid] = group(updProtoM, 2);
+            protoKind[pid] = group(updProtoM, 3);
+        }
+
+        int spentKeyPos = index_of(updJson, "\"spent\":");
+        if (spentKeyPos >= 0) {
+            int sStart = index_of(updJson, "[", spentKeyPos);
+            int sEnd = index_of(updJson, "]", sStart);
+            if (sStart >= 0 && sEnd > sStart) {
+                string spentStr = substring(updJson, sStart + 1, sEnd);
+                string[int] spentList = split_string(spentStr, ",");
+                foreach i, sp in spentList {
+                    string cleanSp = trim_str(sp);
+                    if (is_integer(cleanSp)) spentTiles[to_int(cleanSp)] = true;
+                }
+            }
+        }
+
+        int hidKeyPos = index_of(updJson, "\"acchidden\":");
+        if (hidKeyPos >= 0) {
+            int hStart = index_of(updJson, "[", hidKeyPos);
+            int hEnd = index_of(updJson, "]", hStart);
+            if (hStart >= 0 && hEnd > hStart) {
+                string hidStr = substring(updJson, hStart + 1, hEnd);
+                string[int] hidList = split_string(hidStr, ",");
+                foreach i, hd in hidList {
+                    string cleanHd = trim_str(hd);
+                    if (is_integer(cleanHd)) hiddenTiles[to_int(cleanHd)] = true;
+                }
+            }
+        }
+
+        int roomsKeyPos = index_of(updJson, "\"rooms\":");
+        if (roomsKeyPos >= 0) {
+            matcher rTupleM = create_matcher("\\[([0-9]+),([0-9]+),([0-9]+),([0-9]+),\"([^\"]*)\"", substring(updJson, roomsKeyPos));
+            while (find(rTupleM) && group_count(rTupleM) >= 5) {
+                int pid = to_int(group(rTupleM, 4));
+                if (pid > 0) {
+                    rawRooms[rawRoomCount] = group(rTupleM, 1) + "|" + pid + "|" + group(rTupleM, 5);
+                    rawRoomCount += 1;
+                }
+            }
+        }
+
+        hasMore = contains_text(updJson, "\"more\":true");
+        int nextSeq = cursor;
+        matcher seqM = create_matcher("\"seq\":[ ]*([0-9]+)", updJson);
+        if (find(seqM) && group_count(seqM) >= 1) {
+            nextSeq = to_int(group(seqM, 1));
+        }
+        if (nextSeq <= cursor) {
+            hasMore = false;
+        } else {
+            cursor = nextSeq;
+        }
+    }
+
+    if (debugMode) {
+        print("[DEBUG] Fetched " + pagesFetched + " update batch(es) | Total POI tuples=" + rawRoomCount + " | Spent=" + count(spentTiles));
+    }
+
+    string[int] latestRoomByTile;
+    foreach i, entry in rawRooms {
+        string[int] parts = split_string(entry, "\\|");
+        if (count(parts) >= 3) {
+            int tIdx = to_int(parts[0]);
+            latestRoomByTile[tIdx] = entry;
+        }
+    }
+
+    foreach tileIdx, entry in latestRoomByTile {
+        if (spentTiles contains tileIdx) continue;
+        if (hiddenTiles contains tileIdx) continue;
+
+        string[int] parts = split_string(entry, "\\|");
+        int pid = to_int(parts[1]);
+        string title = parts[2];
+
+        if (!(protoKind contains pid)) continue;
+        string kind = protoKind[pid];
+        if (kind != "trial" && kind != "hottub") continue;
+
+        if (title == "" && (protoName contains pid)) title = protoName[pid];
+        string elem = detect_element(to_lower_case(title));
+        if (elem == "") continue;
+
+        int x = (tileIdx % N) - C;
+        int y = (tileIdx / N) - C;
+        int dist = abs_val(x) + abs_val(y);
+
+        LabyNode n;
+        n.actionUrl = "crimbo26.php?action=poi&pos=" + x + "," + y + "&page=1";
+        n.category = (kind == "trial") ? "pile" : "tub";
+        n.element = elem;
+        n.tileIdx = tileIdx;
+        n.x = x;
+        n.y = y;
+        n.dist = dist;
+        n.estReqRes = estimate_required_res(dist);
+        n.name = title;
+
+        nodes[nodeCount] = n;
+        nodeCount += 1;
+    }
+
+    return nodes;
+}
+
+LabyNode[int] get_all_tubs_for_element(LabyNode[int] nodes, string targetElem) {
+    LabyNode[string] bestByTubType;
+    foreach i, n in nodes {
+        if (n.category == "tub" && (TUB_GRANTS contains n.element)) {
+            if (contains_text(TUB_GRANTS[n.element], targetElem)) {
+                if (!(bestByTubType contains n.element) || n.dist > bestByTubType[n.element].dist) {
+                    bestByTubType[n.element] = n;
+                }
+            }
+        }
+    }
+
+    LabyNode[int] result;
+    int idx = 0;
+    foreach tType, tNode in bestByTubType {
+        result[idx] = tNode;
+        idx += 1;
+    }
+    sort result by -value.dist;
+    return result;
+}
+
+LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int maxRes, int minGemsPerTurn) {
+    LabyNode[int] eligible;
+    int eligCount = 0;
+
+    foreach i, n in nodes {
+        if (n.category == "pile" && n.element == elem) {
+            if (n.estReqRes <= maxRes && (n.estReqRes * 2) >= minGemsPerTurn) {
+                eligible[eligCount] = n;
+                eligCount += 1;
+            }
+        }
+    }
+
+    sort eligible by -value.dist;
+    return eligible;
+}
+
+string[int] optimize_element_order(string[int] rawElems) {
+    string[int] preferredOrder;
+    preferredOrder[0] = "hot";
+    preferredOrder[1] = "stench";
+    preferredOrder[2] = "cold";
+    preferredOrder[3] = "spooky";
+    preferredOrder[4] = "sleaze";
+
+    boolean[string] requested;
+    foreach i, e in rawElems {
+        requested[e] = true;
+    }
+
+    string[int] ordered;
+    int idx = 0;
+    foreach i, pe in preferredOrder {
+        if (requested contains pe) {
+            ordered[idx] = pe;
+            idx += 1;
+        }
+    }
+    return ordered;
+}
+
+int[string] snapshot_gem_inventory() {
+    int[string] counts;
+    foreach elem, gemIt in GEM_ITEM_MAP {
+        if (gemIt != $item[none]) {
+            counts[elem] = item_amount(gemIt);
+        } else {
+            counts[elem] = 0;
+        }
+    }
+    return counts;
+}
+
+// Execute a single POI visit (tub or gem pile).
+// Returns:
+//   1 = succeeded (spent 1 turn & claimed POI)
+//   0 = button disabled (`requires X resistance` -> insufficient resistance for this pile)
+//  -1 = other / already spent
+int claim_poi(string url, string label, boolean debugMode) {
+    int advBefore = my_adventures();
+
+    if (handling_choice()) {
+        run_choice(1);
+    }
+
+    string resp = visit_url(url, false);
+
+    if (handling_choice()) {
+        run_choice(1);
+    }
+
+    if ((contains_text(resp, "disable") && contains_text(resp, "Pick them Up")) || contains_text(resp, "(requires ")) {
+        if (debugMode) {
+            matcher reqM = create_matcher("\\(requires ([0-9]+ [^)]+)\\)", resp);
+            string reqTxt = (find(reqM) && group_count(reqM) >= 1) ? group(reqM, 1) : "more resistance";
+            print("  [InsufficientRes] " + label + " requires " + reqTxt + ".", "orange");
+        }
+        return 0;
+    }
+
+    if (my_adventures() < advBefore) {
+        return 1;
+    }
+
+    int formStart = index_of(to_lower_case(resp), "<form");
+    int formEnd = (formStart >= 0) ? index_of(to_lower_case(resp), "</form>", formStart) : -1;
+
+    if (formStart >= 0 && formEnd > formStart) {
+        string formHtml = substring(resp, formStart, formEnd + 7);
+
+        string formAction = "crimbo26.php";
+        matcher actM = create_matcher("action=[\"']?([^\"' >]+)", formHtml);
+        if (find(actM) && group_count(actM) >= 1) {
+            formAction = group(actM, 1);
+        }
+
+        string postBody = "";
+        matcher inpM = create_matcher("<input[^>]+>", formHtml);
+        while (find(inpM)) {
+            string tag = group(inpM, 0);
+            string inpName = "";
+            string inpVal = "";
+            string inpType = "";
+
+            matcher nM = create_matcher("name=[\"']?([^\"' >]+)", tag);
+            if (find(nM) && group_count(nM) >= 1) inpName = group(nM, 1);
+
+            matcher vM = create_matcher("value=[\"']?([^\"' >]*)", tag);
+            if (find(vM) && group_count(vM) >= 1) inpVal = group(vM, 1);
+
+            matcher tM = create_matcher("type=[\"']?([^\"' >]+)", tag);
+            if (find(tM) && group_count(tM) >= 1) inpType = to_lower_case(group(tM, 1));
+
+            if (inpName != "" && inpType != "submit" && inpType != "button") {
+                if (postBody != "") postBody += "&";
+                postBody += inpName + "=" + inpVal;
+            }
+        }
+
+        if (postBody != "") {
+            visit_url(formAction + "?" + postBody, true);
+            return (my_adventures() < advBefore) ? 1 : -1;
+        }
+    }
+
+    return -1;
+}
+
+void main() {
+    int advBudget = my_adventures();
+    int propAdv = to_int(get_property("crimbo26Gems_adventures"));
+    if (propAdv > 0 && propAdv < advBudget) {
+        advBudget = propAdv;
+    }
+
+    string targetElemsRaw = get_property("crimbo26Gems_elements");
+    if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
+
+    boolean dryRun = to_boolean(get_property("crimbo26Gems_dryRun"));
+    int minGemsPerTurn = to_int(get_property("crimbo26Gems_minGemsPerTurn"));
+    boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
+    boolean maximizeYield = (get_property("crimbo26Gems_maximizeYield") == "") ? true : to_boolean(get_property("crimbo26Gems_maximizeYield"));
+    boolean debugMode = to_boolean(get_property("crimbo26Gems_debug"));
+
+    string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
+    string[int] parsedElems;
+    int validCount = 0;
+    foreach i, elemToken in rawList {
+        string cleaned = trim_str(elemToken);
+        if (MAX_STRINGS contains cleaned) {
+            parsedElems[validCount] = cleaned;
+            validCount += 1;
+        }
+    }
+
+    if (validCount == 0 || advBudget <= 0) {
+        print("No valid elements or 0 adventures available.", "red");
+        return;
+    }
+
+    string[int] targetElems = optimize_element_order(parsedElems);
+
+    print("=== Crimbo 2026: Endless Hell Labyrinth Gem Planner ===", "blue");
+    print("Adventures: " + advBudget + " | Elements: " + targetElemsRaw + " | Maximize Yield: " + maximizeYield + " | Double-Dip Tubs: " + doubleDipTubs + " | Dry Run: " + dryRun);
+
+    LabyNode[int] nodes = scan_labyrinth(debugMode);
+    print("Scanned " + count(nodes) + " unspent Gem Piles & Tubs.");
+    if (count(nodes) == 0) {
+        print("No unspent Gem Piles or Tubs found.", "red");
+        return;
+    }
+
+    int[string] startGems = snapshot_gem_inventory();
+
+    int[string] elemUnbuffedRes;
+    int[string] elemTotalRes;
+    LabyNode[string, int] elemMatchingTubs;
+    int[string] elemMatchingTubCount;
+    LabyNode[string, int] elemPiles;
+    int[string] elemPileCounts;
+
+    foreach idx, elem in targetElems {
+        int unbuffedRes = get_unbuffed_gear_resistance(elem);
+        elemUnbuffedRes[elem] = unbuffedRes;
+
+        LabyNode[int] matchingTubs = get_all_tubs_for_element(nodes, elem);
+        int tubCnt = count(matchingTubs);
+        if (tubCnt > 2) tubCnt = 2;
+        if (!doubleDipTubs && tubCnt > 1) tubCnt = 1;
+        elemMatchingTubCount[elem] = tubCnt;
+
+        int maxPossibleRes = unbuffedRes;
+        for (int t = 0; t < tubCnt; t++) {
+            elemMatchingTubs[elem, t] = matchingTubs[t];
+            maxPossibleRes += estimate_tub_bonus(matchingTubs[t].dist);
+        }
+        if (maxPossibleRes > 51) maxPossibleRes = 51;
+        elemTotalRes[elem] = maxPossibleRes;
+
+        LabyNode[int] sortedPiles = get_sorted_eligible_piles(nodes, elem, maxPossibleRes, minGemsPerTurn);
+        elemPileCounts[elem] = count(sortedPiles);
+        foreach pIdx, pNode in sortedPiles {
+            elemPiles[elem, pIdx] = pNode;
+        }
+    }
+
+    int[string] allocatedTurns;
+    int remainingBudget = advBudget;
+
+    if (maximizeYield) {
+        int[string] nextPileIdx;
+        boolean[string] tubCostPaid;
+
+        while (remainingBudget > 0) {
+            string bestElem = "";
+            float bestMarginalRate = -1.0;
+            int bestTurnCost = 1;
+
+            foreach idx, elem in targetElems {
+                int pIdx = nextPileIdx[elem];
+                if (pIdx >= elemPileCounts[elem]) continue;
+
+                LabyNode candidate = elemPiles[elem, pIdx];
+                int pileGems = candidate.estReqRes * 2;
+                int extraSoakCost = 0;
+
+                if (!tubCostPaid[elem] && elemUnbuffedRes[elem] < candidate.estReqRes) {
+                    int tempRes = elemUnbuffedRes[elem];
+                    for (int t = 0; t < elemMatchingTubCount[elem]; t++) {
+                        if (tempRes >= candidate.estReqRes) break;
+                        string tType = elemMatchingTubs[elem, t].element;
+                        if (active_turns_for_tub_type(tType) < 50) {
+                            extraSoakCost += 1;
+                        }
+                        tempRes += estimate_tub_bonus(elemMatchingTubs[elem, t].dist);
+                    }
+                }
+
+                int totalCost = 1 + extraSoakCost;
+                if (totalCost > remainingBudget) continue;
+
+                float marginalRate = to_float(pileGems) / to_float(totalCost);
+                if (marginalRate > bestMarginalRate) {
+                    bestMarginalRate = marginalRate;
+                    bestElem = elem;
+                    bestTurnCost = totalCost;
+                }
+            }
+
+            if (bestElem == "") break;
+
+            if (bestTurnCost > 1) {
+                tubCostPaid[bestElem] = true;
+            }
+            allocatedTurns[bestElem] += bestTurnCost;
+            nextPileIdx[bestElem] += 1;
+            remainingBudget -= bestTurnCost;
+        }
+    } else {
+        boolean progress = true;
+        while (remainingBudget > 0 && progress) {
+            progress = false;
+            foreach idx, elem in targetElems {
+                if (remainingBudget <= 0) break;
+                if (allocatedTurns[elem] < elemPileCounts[elem] + 2) {
+                    allocatedTurns[elem] += 1;
+                    remainingBudget -= 1;
+                    progress = true;
+                }
+            }
+        }
+    }
+
+    int[string] simTubTurnsLeft;
+    simTubTurnsLeft["sleaze"] = active_turns_for_tub_type("sleaze");
+    simTubTurnsLeft["stench"] = active_turns_for_tub_type("stench");
+    simTubTurnsLeft["cold"]   = active_turns_for_tub_type("cold");
+    simTubTurnsLeft["spooky"] = active_turns_for_tub_type("spooky");
+    simTubTurnsLeft["hot"]    = active_turns_for_tub_type("hot");
+
+    int[string] elemPlannedTubSoaks;
+    LabyNode[string, int] elemSoakList;
+    string[string] elemTubSummary;
+
+    foreach idx, elem in targetElems {
+        int elemBudget = allocatedTurns[elem];
+        if (elemBudget <= 0) continue;
+
+        int tubCnt = elemMatchingTubCount[elem];
+        int soaksNeeded = 0;
+        string summary = "";
+
+        int runningRes = elemUnbuffedRes[elem];
+        for (int t = 0; t < tubCnt; t++) {
+            LabyNode tubNode = elemMatchingTubs[elem, t];
+            string tType = tubNode.element;
+            int bonus = estimate_tub_bonus(tubNode.dist);
+
+            if (simTubTurnsLeft[tType] >= elemBudget) {
+                runningRes += bonus;
+                if (summary != "") summary += " + ";
+                summary += tubNode.name + " (" + simTubTurnsLeft[tType] + "t uptime covers " + elemBudget + "t)";
+            } else if (runningRes < 51) {
+                elemSoakList[elem, soaksNeeded] = tubNode;
+                soaksNeeded += 1;
+                simTubTurnsLeft[tType] = 100;
+                runningRes += bonus;
+                if (summary != "") summary += " + ";
+                summary += tubNode.name + " at (" + tubNode.x + "," + tubNode.y + ") [+1t soak -> 100t]";
+            }
+        }
+
+        if (summary == "" && elemUnbuffedRes[elem] >= 51) {
+            summary = "Skipped (Unbuffed gear/passive res " + elemUnbuffedRes[elem] + " already >= 51 cap)";
+        }
+
+        elemPlannedTubSoaks[elem] = soaksNeeded;
+        elemTubSummary[elem] = summary;
+
+        foreach tKey, tRem in simTubTurnsLeft {
+            int nextVal = tRem - elemBudget;
+            simTubTurnsLeft[tKey] = (nextVal > 0) ? nextVal : 0;
+        }
+    }
+
+    int totalEstimatedGems = 0;
+    int totalTurnsPlanned = 0;
+
+    foreach idx, elem in targetElems {
+        int turnsForThisElem = allocatedTurns[elem];
+        if (turnsForThisElem <= 0) {
+            print("-----------------------------------------");
+            print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan.", "orange");
+            continue;
+        }
+
+        int tubTurns = elemPlannedTubSoaks[elem];
+        if (tubTurns >= turnsForThisElem) tubTurns = 0;
+        int farmTurns = turnsForThisElem - tubTurns;
+        if (farmTurns > elemPileCounts[elem]) farmTurns = elemPileCounts[elem];
+        totalTurnsPlanned += (tubTurns + farmTurns);
+
+        int estElemYield = 0;
+        int topYield = (farmTurns > 0) ? (elemPiles[elem, 0].estReqRes * 2) : 0;
+        int bottomYield = (farmTurns > 0) ? (elemPiles[elem, farmTurns - 1].estReqRes * 2) : 0;
+        for (int p = 0; p < farmTurns; p++) {
+            estElemYield += (elemPiles[elem, p].estReqRes * 2);
+        }
+        totalEstimatedGems += estElemYield;
+
+        print("-----------------------------------------");
+        print("Element: " + to_upper_case(elem) + " | Turns: " + (tubTurns + farmTurns) + " (" + farmTurns + " distinct piles out of " + elemPileCounts[elem] + " eligible)", "green");
+        print("  Unbuffed Gear/Passive Res Levels: " + elemUnbuffedRes[elem] + " -> Effective Cap (w/ Tubs): " + elemTotalRes[elem]);
+        if (elemTubSummary[elem] != "") {
+            print("  Tub Uptime Plan: " + elemTubSummary[elem]);
+        }
+        if (farmTurns > 0) {
+            print("  Top Pile: " + elemPiles[elem, 0].name + " at (" + elemPiles[elem, 0].x + ", " + elemPiles[elem, 0].y + ") [~" + topYield + " gems]");
+            if (farmTurns > 1) {
+                print("  " + farmTurns + "th Pile: " + elemPiles[elem, farmTurns - 1].name + " at (" + elemPiles[elem, farmTurns - 1].x + ", " + elemPiles[elem, farmTurns - 1].y + ") [~" + bottomYield + " gems]");
+            }
+        }
+        print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
+
+        if (!dryRun) {
+            maximize(MAX_STRINGS[elem], false);
+
+            for (int sIdx = 0; sIdx < tubTurns; sIdx++) {
+                if (my_adventures() <= 0) break;
+                LabyNode soakTub = elemSoakList[elem, sIdx];
+                print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
+                claim_poi(soakTub.actionUrl, soakTub.name, debugMode);
+            }
+
+            int realRes = get_live_resistance_levels(elem);
+            print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
+
+            int minedCount = 0;
+            boolean emergencyTubTried = false;
+
+            for (int pIdx = 0; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
+                if (my_adventures() <= 0) break;
+
+                LabyNode targetPile = elemPiles[elem, pIdx];
+                int status = claim_poi(targetPile.actionUrl, targetPile.name, debugMode);
+
+                if (status == 1) {
+                    minedCount += 1;
+                    print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
+                } else if (status == 0) {
+                    if (!emergencyTubTried && elemMatchingTubCount[elem] > 0 && my_adventures() > 1) {
+                        emergencyTubTried = true;
+                        for (int t = 0; t < elemMatchingTubCount[elem]; t++) {
+                            LabyNode refreshTub = elemMatchingTubs[elem, t];
+                            if (active_turns_for_tub_type(refreshTub.element) < 10 && my_adventures() > 1) {
+                                print("  [Need More Res] Soaking in " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ")...", "orange");
+                                claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode);
+                            }
+                        }
+                        print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub soak: " + get_live_resistance_levels(elem), "blue");
+                        int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode);
+                        if (retryStatus == 1) {
+                            minedCount += 1;
+                            print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
+                        }
+                    } else if (debugMode) {
+                        print("  [Skip] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") requires more resistance than current (" + get_live_resistance_levels(elem) + ").", "orange");
+                    }
+                }
+            }
+        }
+    }
+
+    print("=========================================", "blue");
+    print("Total Turns Planned: " + totalTurnsPlanned + " / " + advBudget + " | Total Estimated Gems: ~" + totalEstimatedGems, "blue");
+
+    if (!dryRun) {
+        int[string] endGems = snapshot_gem_inventory();
+        int totalActualEarned = 0;
+        print("=== Actual Hell Gems Earned This Run ===", "green");
+        foreach idx, elem in targetElems {
+            item gemIt = GEM_ITEM_MAP[elem];
+            int earned = endGems[elem] - startGems[elem];
+            if (earned > 0) {
+                totalActualEarned += earned;
+                print("  " + cap_first(elem) + " (" + gemIt + "): +" + earned + " (Total in bag: " + endGems[elem] + ")");
+            }
+        }
+        print("Total Actual Gems Earned: " + totalActualEarned, "green");
+    }
+}
