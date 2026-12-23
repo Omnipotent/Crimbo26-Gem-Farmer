@@ -51,6 +51,15 @@ record LabyNode {
     string actionUrl;  // crimbo26.php?action=poi&pos=X,Y&page=1
 };
 
+// One entry of the merged global value queue: every eligible pile across all
+// target elements, ranked ascending by `rank` (which encodes descending
+// estimated payout, with the buff-carryover chain order as tie-breaker).
+record QueueItem {
+    int rank;
+    string elem;
+    int pIdx;          // index of this pile within its element's sorted list
+};
+
 string[string] MAX_STRINGS;
 MAX_STRINGS["hot"]    = "hot res, -tie";
 MAX_STRINGS["cold"]   = "cold res, -tie";
@@ -84,6 +93,15 @@ TUB_GRANTS["stench"] = "hot,spooky";
 TUB_GRANTS["cold"]   = "stench,sleaze";
 TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
+
+// The five tub types, in buff-carryover chain order (ties in the global value
+// queue break toward this order).
+string[int] TUB_TYPES;
+TUB_TYPES[0] = "sleaze";
+TUB_TYPES[1] = "stench";
+TUB_TYPES[2] = "cold";
+TUB_TYPES[3] = "spooky";
+TUB_TYPES[4] = "hot";
 
 // Max tub probes per soak slot / emergency refresh before declaring failure.
 // Every probe/soak line prints its exact adventure delta, so the cost model is
@@ -710,21 +728,18 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
     return -1;
 }
 
-// Read + one-time migration for daily properties. Underscore prefix = KoLmafia
-// DAILY (Preferences.isDaily -> cleared by resetDailies at rollover): test
-// toggles and per-day tuning must never leak into a later day's production
-// run. If a value still sits under the old plain name, move it once, clear the
-// legacy key, and say so. ignoreValue suppresses the migration for values that
-// equal the effective default (e.g. "0" for a numeric floor).
+// Read daily properties. Underscore prefix = KoLmafia DAILY (Preferences.isDaily
+// -> cleared by resetDailies at rollover): test toggles and per-day tuning must
+// never leak into a later day's production run. A legacy plain-name value is
+// reported and IGNORED, never auto-copied into the daily key: a stale cap left
+// over from an old session is not today's intent. ignoreValue suppresses the
+// report for values that equal the effective default (e.g. "0" for a numeric floor).
 string get_daily_prop(string baseName, string ignoreValue) {
     string newVal = get_property("_" + baseName);
     if (newVal == "") {
         string legacyVal = get_property(baseName);
         if (legacyVal != "" && legacyVal != ignoreValue) {
-            set_property("_" + baseName, legacyVal);
-            set_property(baseName, "");
-            print("[Migrated] " + baseName + " -> _" + baseName + " (daily property, auto-clears at rollover).", "orange");
-            newVal = legacyVal;
+            print("[Legacy] " + baseName + " = '" + legacyVal + "' exists but is IGNORED - daily knobs read only the underscore name (_" + baseName + ", currently '" + newVal + "'). If you want this value today: set _" + baseName + " = " + legacyVal + ". Clear the stale key with: set " + baseName + " = ''", "orange");
         }
     }
     return newVal;
@@ -895,53 +910,86 @@ void main() {
     int remainingBudget = advBudget;
 
     if (maximizeYield) {
+        // Merged global value queue: every eligible pile across ALL target
+        // elements is ranked by estimated payout (est req res x 2) and the
+        // budget is spent top-down across elements, so the plan mines the
+        // highest-value piles everywhere instead of draining one element's
+        // long tail while other elements' rich piles go unvisited. Per-element
+        // hard cap = that element's buff window (waters uptime among the tub
+        // types granting it, right now, plus 100 turns per granting tub that
+        // can still be soaked), so no element is scheduled past its buff.
         int[string] nextPileIdx;
         boolean[string] tubCostPaid;
+        int[string] elemTurnCap;
 
+        foreach idx, elem in targetElems {
+            int maxUp = 0;
+            for (int tt = 0; tt < count(TUB_TYPES); tt++) {
+                string tType = TUB_TYPES[tt];
+                if (contains_text(TUB_GRANTS[tType], elem)) {
+                    int up = active_turns_for_tub_type(tType);
+                    if (up > maxUp) maxUp = up;
+                }
+            }
+            elemTurnCap[elem] = maxUp + (100 * elemTubRetryCount[elem]);
+        }
+
+        QueueItem[int] queue;
+        int qCount = 0;
+        for (int ei = 0; ei < count(targetElems); ei++) {
+            string qElem = targetElems[ei];
+            for (int p = 0; p < elemPileCounts[qElem]; p++) {
+                // Ascending rank = descending payout; the tie-breaker keeps the
+                // buff-carryover chain order ahead on equal-value piles.
+                queue[qCount].rank = (102000 - (elemPiles[qElem, p].estReqRes * 2000)) - (1000 - ei);
+                queue[qCount].elem = qElem;
+                queue[qCount].pIdx = p;
+                qCount += 1;
+            }
+        }
+        sort queue by value.rank;
+
+        boolean[int] qSkip;
+        int qPtr = 0;
         while (remainingBudget > 0) {
-            string bestElem = "";
-            float bestMarginalRate = -1.0;
-            int bestTurnCost = 1;
+            boolean took = false;
+            while (qPtr < qCount) {
+                int q = qPtr;
+                qPtr += 1;
+                if (qSkip[q]) continue;
+                string qElem = queue[q].elem;
+                if (queue[q].pIdx < nextPileIdx[qElem]) { qSkip[q] = true; continue; }
+                if (allocatedTurns[qElem] >= elemTurnCap[qElem]) { qSkip[q] = true; continue; }
 
-            foreach idx, elem in targetElems {
-                int pIdx = nextPileIdx[elem];
-                if (pIdx >= elemPileCounts[elem]) continue;
-
-                LabyNode candidate = elemPiles[elem, pIdx];
-                int pileGems = candidate.estReqRes * 2;
+                LabyNode candidate = elemPiles[qElem, queue[q].pIdx];
                 int extraSoakCost = 0;
 
-                if (!tubCostPaid[elem] && elemUnbuffedRes[elem] < candidate.estReqRes) {
-                    int tempRes = elemUnbuffedRes[elem];
-                    for (int t = 0; t < elemMatchingTubCount[elem]; t++) {
+                if (!tubCostPaid[qElem] && elemUnbuffedRes[qElem] < candidate.estReqRes) {
+                    int tempRes = elemUnbuffedRes[qElem];
+                    for (int t = 0; t < elemMatchingTubCount[qElem]; t++) {
                         if (tempRes >= candidate.estReqRes) break;
-                        string tType = elemMatchingTubs[elem, t].element;
+                        string tType = elemMatchingTubs[qElem, t].element;
                         if (active_turns_for_tub_type(tType) < 50) {
                             extraSoakCost += 1;
                         }
-                        tempRes += estimate_tub_bonus(elemMatchingTubs[elem, t].dist);
+                        tempRes += estimate_tub_bonus(elemMatchingTubs[qElem, t].dist);
                     }
                 }
 
                 int totalCost = 1 + extraSoakCost;
-                if (totalCost > remainingBudget) continue;
+                // The budget only ever shrinks, so a pile that cannot be
+                // afforded now can never be afforded later: skip it for good.
+                if (totalCost > remainingBudget) { qSkip[q] = true; continue; }
 
-                float marginalRate = to_float(pileGems) / to_float(totalCost);
-                if (marginalRate > bestMarginalRate) {
-                    bestMarginalRate = marginalRate;
-                    bestElem = elem;
-                    bestTurnCost = totalCost;
-                }
+                if (totalCost > 1) tubCostPaid[qElem] = true;
+                allocatedTurns[qElem] += totalCost;
+                nextPileIdx[qElem] += 1;
+                remainingBudget -= totalCost;
+                qSkip[q] = true;
+                took = true;
+                break;
             }
-
-            if (bestElem == "") break;
-
-            if (bestTurnCost > 1) {
-                tubCostPaid[bestElem] = true;
-            }
-            allocatedTurns[bestElem] += bestTurnCost;
-            nextPileIdx[bestElem] += 1;
-            remainingBudget -= bestTurnCost;
+            if (!took) break;
         }
     } else {
         boolean progress = true;
