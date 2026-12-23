@@ -44,6 +44,20 @@ script "crimbo26_hell_gems.ash";
 // PERSISTENT (stable strategy preferences; a legacy plain name is migrated once):
 //   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
 //   set crimbo26Gems_doubleDipTubs = true
+//   set crimbo26Gems_sweepFloor = 0         Leftover-sweep value floor (ADR 26).
+//                                          DEFAULT: unset = the sweep FOLLOWS
+//                                          minGemsPerTurn, so a run never ends
+//                                          with a tail of sub-floor mines (the
+//                                          metric is gems per adventure, not raw
+//                                          gem total - the 2026-12-23 fourth run
+//                                          mined 30-48 gem scrap at floor 50 the
+//                                          old way). 0 = mine scrap anyway (the
+//                                          old ADR 25 behaviour: an unspent
+//                                          adventure earns 0 gems). Daily key
+//                                          _crimbo26Gems_sweepFloor and a
+//                                          crimbo26Gems_once sweepFloor= override
+//                                          work too; same precedence as
+//                                          minGemsPerTurn.
 //
 // PER-RUN (one-shot, consumed and cleared by the script - cannot leak):
 //   set crimbo26Gems_once = dryRun=true,adventures=50
@@ -223,9 +237,14 @@ int pane_waters_turns(string riverLower) {
 }
 
 // One-line health check for the five Waters effects, printed at run start:
-// have_effect turns / resistance-mod sum / charpane turns, per effect. When
+// have_effect turns / potential res-mod sum / charpane turns, per effect. When
 // the three disagree, this line names which source is blind instead of the
-// next run discovering it through gated piles.
+// next run discovering it through gated piles. The MIDDLE column is the
+// POTENTIAL sum: numeric_modifier(effect, mod) reports the value the effect
+// WOULD grant even while inactive (2026-12-23 fourth run: Cocytus read
+// 0t/12/0t with no buff up; Pyriphlegethon read 81t/42/81t active, 42 = the
+// true hot+21/spooky+21 grant), so it is a calibration column, not an
+// uptime column - have_effect and charpane are the uptime authorities.
 void print_waters_health() {
     string[int] effNames;
     effNames[0] = "Waters of Cocytus";
@@ -245,7 +264,7 @@ void print_waters_health() {
     resMods[2] = "Cold Resistance";
     resMods[3] = "Spooky Resistance";
     resMods[4] = "Sleaze Resistance";
-    string line = "[Waters health] have_effect t / resistance-mod sum / charpane t: ";
+    string line = "[Waters health] have_effect t / potential res-mod sum / charpane t: ";
     for (int w = 0; w < 5; w++) {
         int turns = have_effect(effs[w]);
         int modSum = 0;
@@ -989,7 +1008,7 @@ void main() {
             string lk = to_lower_case(ok);
             if (lk != "" && substring(lk, 0, 1) == "_") lk = substring(lk, 1); // tolerate a leading underscore
             if (index_of(lk, "crimbo26gems_") == 0) lk = substring(lk, 13); // tolerate the full prefix
-            if (lk == "adventures" || lk == "elements" || lk == "mingemsperturn" || lk == "dryrun" || lk == "debug") {
+            if (lk == "adventures" || lk == "elements" || lk == "mingemsperturn" || lk == "sweepfloor" || lk == "dryrun" || lk == "debug") {
                 onceOverrides[lk] = ov;
                 onceApplied += (onceApplied == "" ? "" : ", ") + lk + "=" + ov;
             } else {
@@ -998,7 +1017,7 @@ void main() {
         }
         print("[Once] Per-run overrides (consumed and cleared now): " + ((onceApplied != "") ? onceApplied : "none"), "blue");
         if (onceIgnored != "") {
-            print("[Once] Ignored unknown key(s): " + onceIgnored + " (valid: adventures, elements, minGemsPerTurn, dryRun, debug)", "orange");
+            print("[Once] Ignored unknown key(s): " + onceIgnored + " (valid: adventures, elements, minGemsPerTurn, sweepFloor, dryRun, debug)", "orange");
         }
     }
 
@@ -1055,7 +1074,33 @@ void main() {
         }
     }
     int minGemsPerTurn = (minGemsRaw == "") ? 30 : to_int(minGemsRaw);
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line.", "blue");
+    // Sweep floor (ADR 26): the leftover sweep's OWN value cutoff. Unset = the
+    // sweep FOLLOWS minGemsPerTurn - the floor that governs the plan governs
+    // the sweep too, so a run can never end with a tail of sub-floor mines
+    // (the metric is gems per adventure, not raw gem total; the 2026-12-23
+    // fourth run mined 30-48 gem scrap at floor 50 exactly this way). Set the
+    // knob to 0 to mine scrap anyway (the old ADR 25 behaviour: an unspent
+    // adventure earns 0 gems, so spending it beats skipping it). Precedence
+    // mirrors minGemsPerTurn: once-override > daily > permanent > follow.
+    int sweepFloor = minGemsPerTurn;
+    string sweepFloorSource = "follows minGemsPerTurn";
+    string sfRaw = "";
+    if (onceOverrides contains "sweepfloor") {
+        sfRaw = onceOverrides["sweepfloor"];
+        sweepFloorSource = "per-run override (crimbo26Gems_once)";
+    } else {
+        string sfDaily = get_property("_crimbo26Gems_sweepFloor");
+        string sfPerm = get_property("crimbo26Gems_sweepFloor");
+        if (sfDaily != "") {
+            sfRaw = sfDaily;
+            sweepFloorSource = "daily _crimbo26Gems_sweepFloor";
+        } else if (sfPerm != "") {
+            sfRaw = sfPerm;
+            sweepFloorSource = "permanent crimbo26Gems_sweepFloor";
+        }
+    }
+    if (sfRaw != "") sweepFloor = to_int(sfRaw);
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + ((sfRaw == "") ? ("follows minGemsPerTurn (scrap is never swept)") : (to_string(sweepFloor) + " (source: " + sweepFloorSource + ")")), "blue");
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -1722,11 +1767,13 @@ void main() {
     // granting tubs spent), spooky/hot absorbed 48+43 of them, hot's list ran
     // dry (145 of 163 scheduled piles already claimed), sleaze's tub failed,
     // and cold had ZERO above-floor piles - all 53 of its remaining piles paid
-    // below the floor, so no later element could take the rest. The value
-    // floor governs the PLAN (it refuses scrap so gems-per-adventure stays
-    // high), but an unspent adventure earns exactly 0 gems, so the remainder
-    // walks the best piles left ANYWHERE on the map - floor ignored - until
-    // adventures run out.
+    // below the floor, so no later element could take the rest. ADR 25 made
+    // the sweep ignore the floor ("an unspent adventure earns 0 gems"); ADR
+    // 26 amended that: the sweep floor DEFAULTS TO FOLLOWING minGemsPerTurn,
+    // because the 2026-12-23 fourth run showed the floor-ignoring sweep ends
+    // the run with exactly the scrap tail the floor exists to refuse (30-48
+    // gem mines at floor 50) - the metric is gems per adventure, not raw gem
+    // total. Set crimbo26Gems_sweepFloor = 0 to restore the old behaviour.
     //
     // Gear-only by design: no tub soaks (by end of a run the granting tubs are
     // usually spent - that is WHY elements failed), and scrap sits near origin
@@ -1737,46 +1784,109 @@ void main() {
     // channel is polled every iteration, like every other adventure loop.
     // Live runs only - the dry run previews the static plan.
     if (!dryRun && my_adventures() > 0) {
-        LabyNode[int] sweepCands;
-        int sweepCount = 0;
+        LabyNode[string, int] perElemCands;
+        int[string] elemCandCount;
+        int[string] elemBestDist;
+        int belowFloorCount = 0;
+
         foreach idx, elem in targetElems {
             // Above-floor piles the element loop never reached (budget, list
             // exhaustion) plus the below-floor scrap. ledgerExcluded drops
             // everything mined/spent/soaked today, including discoveries made
-            // earlier in THIS run, so no pile is visited twice.
+            // earlier in THIS run, so no pile is visited twice. The sweep
+            // floor (ADR 26) refuses what the plan's floor refuses - by
+            // default it IS minGemsPerTurn, so scrap can never re-enter
+            // through the back door (the 2026-12-23 fourth run mined 30-48
+            // gem scrap at floor 50 exactly this way).
+            LabyNode[int] blk;
+            int c = 0;
             for (int sp = 0; sp < elemPileCounts[elem]; sp++) {
                 LabyNode cand = elemPiles[elem, sp];
                 if (ledgerExcluded(cand.x, cand.y)) continue;
-                sweepCands[sweepCount] = cand;
-                sweepCount += 1;
+                if (estimate_payout_gems(cand.dist) < sweepFloor) { belowFloorCount += 1; continue; }
+                blk[c] = cand;
+                c += 1;
+                if (cand.dist > elemBestDist[elem]) elemBestDist[elem] = cand.dist;
             }
             for (int sp = 0; sp < ELEM_SCRAP_COUNT[elem]; sp++) {
                 LabyNode cand = ELEM_SCRAP[elem, sp];
                 if (ledgerExcluded(cand.x, cand.y)) continue;
-                sweepCands[sweepCount] = cand;
+                if (estimate_payout_gems(cand.dist) < sweepFloor) { belowFloorCount += 1; continue; }
+                blk[c] = cand;
+                c += 1;
+                if (cand.dist > elemBestDist[elem]) elemBestDist[elem] = cand.dist;
+            }
+            if (c > 0) sort blk by -value.dist;
+            perElemCands[elem] = blk;
+            elemCandCount[elem] = c;
+        }
+
+        // Per-element BLOCKS, richest block first (block key = its
+        // highest-dist pile), dist-descending within a block. The sweep is
+        // gear-only and every element needs its own resistance gear set, so
+        // the walk list must not interleave elements: the old globally
+        // dist-sorted list re-maximized equipment on nearly every candidate
+        // - including the SILENT already-claimed visits (status 2 prints
+        // nothing), which is how the 2026-12-23 fourth run paid ~25
+        // maximize calls and ~150 equipment changes for 32 sweep mines.
+        // Blocks cap churn at one maximize per element actually walked
+        // (<= 5 total). Trade-off: the sweep no longer mines in strictly
+        // global payout order, but blocks are ordered by their best pile,
+        // so the richest element still walks first and the loss is bounded.
+        string[int] blockOrder;
+        boolean[string] blockDone;
+        int nBl = count(targetElems);
+        for (int bi = 0; bi < nBl; bi++) {
+            int bestI = -1;
+            int bestD = -1;
+            for (int bj = 0; bj < nBl; bj++) {
+                if (blockDone[bj]) continue;
+                if (elemCandCount[targetElems[bj]] <= 0) continue;
+                if (elemBestDist[targetElems[bj]] > bestD) {
+                    bestD = elemBestDist[targetElems[bj]];
+                    bestI = bj;
+                }
+            }
+            if (bestI < 0) break;
+            blockDone[bestI] = true;
+            blockOrder[bi] = targetElems[bestI];
+        }
+
+        // Flatten the blocks into the walk order: block order first, then
+        // dist-descending within each block (estimate_payout_gems is
+        // monotonic in dist, so dist-descending IS payout-descending).
+        LabyNode[int] sweepCands;
+        int sweepCount = 0;
+        foreach bi2, bElem in blockOrder {
+            for (int bc = 0; bc < elemCandCount[bElem]; bc++) {
+                sweepCands[sweepCount] = perElemCands[bElem, bc];
                 sweepCount += 1;
             }
         }
-        // estimate_payout_gems is monotonic in dist, so dist-descending IS
-        // payout-descending; equal-dist piles pay the same and order freely.
-        sort sweepCands by -value.dist;
 
         if (sweepCount > 0) {
             int sweepBudget = my_adventures();
-            print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran - the floor (minGemsPerTurn = " + minGemsPerTurn + ") governs the PLAN, but an unspent adventure earns 0 gems, so the sweep walks the best " + sweepCount + " remaining pile(s) (floor ignored, gear-only, no tub soaks) until adventures run out.", "orange");
+            print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran. Sweep floor = " + ((sfRaw == "") ? ("follows minGemsPerTurn = " + minGemsPerTurn) : (to_string(sweepFloor) + " (" + sweepFloorSource + ")")) + ": the sweep walks the best " + sweepCount + " remaining pile(s) at or above it (gear-only, no tub soaks, per-element blocks so equipment changes at most once per element) until adventures run out." + ((belowFloorCount > 0) ? (" " + belowFloorCount + " below-floor pile(s) were refused by the floor.") : ""), "orange");
             int sweepMined = 0;
             int sweepSpent = 0;
             int sweepGated = 0;
             int sweepSkipped = 0;
             int sweepGems = 0;
+            int sweepGearSets = 0;
             string sweepLastElem = "";
             for (int scI = 0; scI < sweepCount && my_adventures() > 0; scI++) {
                 checkStop("leftover sweep");
                 if (STOP_REQUESTED) break;
                 LabyNode cand = sweepCands[scI];
+                // Element blocks: this fires at most once per element walked
+                // (the old dist-interleaved list fired it on nearly every
+                // candidate - silent claimed visits included - which is how
+                // the 2026-12-23 fourth run paid ~25 maximize calls and ~150
+                // equipment changes for 32 sweep mines).
                 if (cand.element != sweepLastElem) {
                     maximize(MAX_STRINGS[cand.element], false);
                     sweepLastElem = cand.element;
+                    sweepGearSets += 1;
                 }
                 if (cand.estReqRes > get_live_resistance_levels(cand.element)) {
                     sweepSkipped += 1; // above live res - stays eligible for future runs
@@ -1795,7 +1905,12 @@ void main() {
                     sweepGated += 1; // true requirement recorded in the ledger, 0 adv cost
                 }
             }
-            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + sweepSkipped + " above live resistance (left for future runs).", "blue");
+            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s) across " + sweepGearSets + " gear set(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + sweepSkipped + " above live resistance (left for future runs).", "blue");
+        } else if (belowFloorCount > 0) {
+            // The sweep's entire supply sits below its floor: refuse it rather
+            // than end the run with a scrap tail (ADR 22/26 - the metric is
+            // gems per adventure, not raw gem total). Name the escape knob.
+            print("[Leftover Sweep] " + my_adventures() + " adventure(s) remain, but all " + belowFloorCount + " remaining candidate pile(s) pay below the sweep floor (" + ((sfRaw == "") ? ("follows minGemsPerTurn = " + minGemsPerTurn) : (to_string(sweepFloor) + ", " + sweepFloorSource + ")) - left unspent rather than mined as scrap. An unspent adventure earns 0 gems HERE but costs nothing elsewhere; to mine the scrap anyway (more raw gems, more adventures spent, lower gems-per-adventure): set crimbo26Gems_sweepFloor = 0.", "orange");
         }
     }
 
@@ -1809,7 +1924,7 @@ void main() {
         int spentAdvs = advBudget - leftoverAdvs;
         if (spentAdvs < 0) spentAdvs = 0;
         if (leftoverAdvs > 0) {
-            print("Adventures Spent: " + spentAdvs + " / " + advBudget + " | Leftover: " + leftoverAdvs + " (no sweep candidates left - the map is mined out for what your resistance and the floor allow)", "orange");
+            print("Adventures Spent: " + spentAdvs + " / " + advBudget + " | Leftover: " + leftoverAdvs + " (nothing left to mine at your floors - the map is mined out, or the remaining piles pay below minGemsPerTurn/sweepFloor and the sweep refused them; see the [Leftover Sweep] lines)", "orange");
         } else {
             print("Adventures Spent: " + spentAdvs + " / " + advBudget + " - fully utilized.", "green");
         }
