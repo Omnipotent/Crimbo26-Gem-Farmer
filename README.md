@@ -197,6 +197,7 @@ set crimbo26Gems_dryRun = true
    - Sorts all eligible unspent piles for each element from furthest (highest gem payout, up to 102 gems/turn) to closest (1 turn per distinct coordinate).
    - Visits `crimbo26.php?action=poi&pos=X,Y&page=1` via HTTP GET.
    - If KoL renders a disabled `"Pick them Up (1) (requires X resistance)"` button (`status == 0`), the script automatically triggers an emergency tub soak (if available) or steps down cleanly to piles within the character's current resistance level without wasting turns.
+   - **Turn rollover**: turns are allocated statically by estimated marginal yield, but if an element exhausts its eligible list while adventures remain (common on heavily farmed maps), the leftover budget rolls over to the next elements instead of being discarded. Rollover elements print a `[Rollover]` plan line, get no planned tub soak, and still record every outcome in the daily ledger.
 
 ---
 

@@ -394,6 +394,19 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
             merged += 1;
         }
         print("[Scan] spentshared VERIFIED (" + ledHits + "/" + ledChecked + " ledger-confirmed locations appear in the feed list) - merged " + merged + " feed-spent tile(s) into the scan filter; already-claimed POIs will be skipped without a visit.");
+    } else if (ledChecked >= 10) {
+        // Surface a negative verdict too - it is the difference between "the feed
+        // knows what is spent" and "the feed does not".
+        print("[Scan] spentshared cross-check NOT confirmed (" + ledHits + "/" + ledChecked + " ledger-confirmed locations absent from the feed list) - the feed list is NOT used as a filter; the visit ledger remains the authority.", "orange");
+        if (debugMode) {
+            int shMin = -1;
+            int shMax = -1;
+            foreach shIdx2, shVal2 in sharedSpentTiles {
+                if (shMin < 0 || shIdx2 < shMin) shMin = shIdx2;
+                if (shIdx2 > shMax) shMax = shIdx2;
+            }
+            print("[DEBUG] spentshared key range: " + shMin + " .. " + shMax + " (valid tileIdx range is 0 .. " + (N * N - 1) + "); count=" + count(sharedSpentTiles), "orange");
+        }
     }
 
     string[int] latestRoomByTile;
@@ -890,17 +903,28 @@ void main() {
 
     foreach idx, elem in targetElems {
         int turnsForThisElem = allocatedTurns[elem];
+        boolean isRollover = false;
         if (turnsForThisElem <= 0) {
-            print("-----------------------------------------");
-            print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan.", "orange");
-            continue;
+            // Rollover: an earlier element can exhaust its eligible list (spent or
+            // gated piles) while adventures remain in hand. Instead of discarding
+            // the budget, hand the remainder to this element. Live runs only -
+            // dry run previews the static allocation.
+            if (!dryRun && my_adventures() > 0 && elemPileCounts[elem] > 0) {
+                turnsForThisElem = my_adventures();
+                isRollover = true;
+            } else {
+                print("-----------------------------------------");
+                print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan.", "orange");
+                continue;
+            }
         }
 
-        int tubTurns = elemPlannedTubSoaks[elem];
+        int tubTurns = 0;
+        if (!isRollover) tubTurns = elemPlannedTubSoaks[elem];
         if (tubTurns >= turnsForThisElem) tubTurns = 0;
         int farmTurns = turnsForThisElem - tubTurns;
         if (farmTurns > elemPileCounts[elem]) farmTurns = elemPileCounts[elem];
-        totalTurnsPlanned += (tubTurns + farmTurns);
+        if (!isRollover) totalTurnsPlanned += (tubTurns + farmTurns);
 
         int estElemYield = 0;
         int topYield = (farmTurns > 0) ? (elemPiles[elem, 0].estReqRes * 2) : 0;
@@ -911,7 +935,12 @@ void main() {
         totalEstimatedGems += estElemYield;
 
         print("-----------------------------------------");
-        print("Element: " + to_upper_case(elem) + " | Turns: " + (tubTurns + farmTurns) + " (" + farmTurns + " distinct piles out of " + elemPileCounts[elem] + " eligible)", "green");
+        if (isRollover) {
+            print("Element: " + to_upper_case(elem) + " | Turns: " + farmTurns + " (" + farmTurns + " distinct piles out of " + elemPileCounts[elem] + " eligible)", "green");
+            print("  [Rollover] An earlier element exhausted its list with " + my_adventures() + " adventure(s) left - walking up to " + farmTurns + " pile(s) here. No tub soak is planned for rollover turns; gated piles are recorded in the ledger for future runs.", "orange");
+        } else {
+            print("Element: " + to_upper_case(elem) + " | Turns: " + (tubTurns + farmTurns) + " (" + farmTurns + " distinct piles out of " + elemPileCounts[elem] + " eligible)", "green");
+        }
         print("  Unbuffed Gear/Passive Res Levels: " + elemUnbuffedRes[elem] + " -> Effective Cap (w/ Tubs): " + elemTotalRes[elem]);
         if (elemTubSummary[elem] != "") {
             print("  Tub Uptime Plan: " + elemTubSummary[elem]);
@@ -1013,7 +1042,9 @@ void main() {
                                 print("  [Need More Res] Soaking in " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ")...", "orange");
                                 int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
                                 tubsSoakedThisRun[refreshTub.name] = true;
-                                if (soakStatus != 1) {
+                                if (soakStatus == 2) {
+                                    print("  [Tub Spent] " + refreshTub.name + " was already used today - it cannot refresh resistance right now.", "orange");
+                                } else if (soakStatus != 1) {
                                     print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + ".", "red");
                                 }
                             }
