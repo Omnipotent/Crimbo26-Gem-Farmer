@@ -214,6 +214,19 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
             }
         }
 
+        if (debugMode && pagesFetched == 1) {
+            matcher keyM = create_matcher("([A-Za-z_]+):", updJson);
+            string[string] seenKeys;
+            while (find(keyM)) {
+                seenKeys[group(keyM, 1)] = group(keyM, 1);
+            }
+            string keyList = "";
+            foreach k, v in seenKeys {
+                keyList = keyList + k + " ";
+            }
+            print("[DEBUG] Update batch 1 JSON keys: " + keyList);
+        }
+
         int roomsKeyPos = index_of(updJson, "\"rooms\":");
         if (roomsKeyPos >= 0) {
             matcher rTupleM = create_matcher("\\[([0-9]+),([0-9]+),([0-9]+),([0-9]+),\"([^\"]*)\"", substring(updJson, roomsKeyPos));
@@ -374,8 +387,9 @@ int[string] snapshot_gem_inventory() {
 // Execute a single POI visit (tub or gem pile).
 // Returns:
 //   1 = succeeded (spent 1 turn & claimed POI)
-//   0 = button disabled (`requires X resistance` -> insufficient resistance for this pile)
-//  -1 = other / already spent
+//   0 = button disabled due to insufficient resistance
+//   2 = already claimed ("You've already done this") - spent, do not retry
+//  -1 = other / unknown
 int claim_poi(string url, string label, boolean debugMode) {
     int advBefore = my_adventures();
 
@@ -387,6 +401,13 @@ int claim_poi(string url, string label, boolean debugMode) {
 
     if (handling_choice()) {
         run_choice(1);
+    }
+
+    if (contains_text(resp, "You've already done this")) {
+        if (debugMode) {
+            print("  [Spent] " + label + " has already been claimed - the page says \"You've already done this.\"", "orange");
+        }
+        return 2;
     }
 
     if ((contains_text(resp, "disable") && contains_text(resp, "Pick them Up")) || contains_text(resp, "(requires ")) {
@@ -446,7 +467,26 @@ int claim_poi(string url, string label, boolean debugMode) {
 
         if (postBody != "") {
             visit_url(formAction + "?" + postBody, true);
-            return (my_adventures() < advBefore) ? 1 : -1;
+            int postStatus = (my_adventures() < advBefore) ? 1 : -1;
+            if (postStatus == -1 && debugMode) {
+                int formDumpEnd = formEnd + 7;
+                if (formDumpEnd > length(resp)) formDumpEnd = length(resp);
+                print("  [DEBUG] Form POST for " + label + " did not consume an adventure. Submitted form: " + substring(resp, formStart, formDumpEnd), "orange");
+            }
+            return postStatus;
+        }
+    }
+
+    if (debugMode) {
+        print("  [DEBUG] " + label + ": visit ended without detectable success (status -1). Page head:", "orange");
+        int headEnd = 300;
+        if (headEnd > length(resp)) headEnd = length(resp);
+        print("  [DEBUG] " + substring(resp, 0, headEnd));
+        int anyFormPos = index_of(to_lower_case(resp), "<form");
+        if (anyFormPos >= 0) {
+            int anyFormEnd = anyFormPos + 500;
+            if (anyFormEnd > length(resp)) anyFormEnd = length(resp);
+            print("  [DEBUG] First <form> snippet: " + substring(resp, anyFormPos, anyFormEnd));
         }
     }
 
@@ -488,7 +528,7 @@ void main() {
     string[int] targetElems = optimize_element_order(parsedElems);
 
     print("=== Crimbo 2026: Endless Hell Labyrinth Gem Planner ===", "blue");
-    print("Adventures: " + advBudget + " | Elements: " + targetElemsRaw + " | Maximize Yield: " + maximizeYield + " | Double-Dip Tubs: " + doubleDipTubs + " | Dry Run: " + dryRun);
+    print("Adventures: " + advBudget + " | Elements: " + targetElemsRaw + " | Maximize Yield: " + maximizeYield + " | Double-Dip Tubs: " + doubleDipTubs + " | Dry Run: " + dryRun + " (property crimbo26Gems_dryRun = '" + get_property("crimbo26Gems_dryRun") + "')");
 
     LabyNode[int] nodes = scan_labyrinth(debugMode);
     print("Scanned " + count(nodes) + " unspent Gem Piles & Tubs.");
@@ -718,8 +758,16 @@ void main() {
                 print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
                 int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode);
                 tubsSoakedThisRun[soakTub.name] = true;
-                if (soakStatus != 1) {
-                    print("  [Tub Fail] Soaking " + soakTub.name + " returned status " + soakStatus + " - the tub may be spent or the visit failed.", "red");
+                int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
+                if (soakStatus == 2) {
+                    print("  [Tub Spent] " + soakTub.name + " was already claimed - skipping.", "orange");
+                } else if (soakStatus != 1 && soakEffectTurns > 0) {
+                    print("  [Tub OK] " + soakTub.name + " soak applied (" + soakEffectTurns + " turns of waters effect active) despite visit status " + soakStatus + ".", "blue");
+                } else if (soakStatus != 1) {
+                    print("  [Tub Fail] Soaking " + soakTub.name + " returned status " + soakStatus + " and no waters effect is active - the soak did not apply.", "red");
+                }
+                if (debugMode) {
+                    print("  [DEBUG] Waters effects after soak - Cocytus: " + have_effect($effect[Waters of Cocytus]) + ", Pyriphlegethon: " + have_effect($effect[Waters of Pyriphlegethon]) + ", Lethe: " + have_effect($effect[Waters of Lethe]) + ", Styx: " + have_effect($effect[Waters of Styx]) + ", Acheron: " + have_effect($effect[Waters of Acheron]));
                 }
                 int resNow = get_live_resistance_levels(elem);
                 int soakDelta = resNow - resBaseline;
@@ -736,6 +784,7 @@ void main() {
 
             int minedCount = 0;
             int rejectedCount = 0;
+            int spentCount = 0;
             boolean emergencyTubTried = false;
 
             for (int pIdx = 0; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
@@ -747,6 +796,8 @@ void main() {
                 if (status == 1) {
                     minedCount += 1;
                     print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
+                } else if (status == 2) {
+                    spentCount += 1;
                 } else if (status == 0) {
                     rejectedCount += 1;
                     if (rejectedCount <= 3) {
@@ -780,6 +831,9 @@ void main() {
 
             if (rejectedCount > 0) {
                 print("  Summary: skipped " + rejectedCount + " pile(s) gated by " + cap_first(elem) + " resistance (live: " + get_live_resistance_levels(elem) + "). Gated piles are NOT spent - they remain available for future runs once your resistance is high enough.", "orange");
+            }
+            if (spentCount > 0) {
+                print("  Summary: " + spentCount + " pile(s) turned out to be already claimed, but the scan listed them as unspent - the updates feed spent-marker is not being detected. Run with crimbo26Gems_debug = true to dump the feed JSON keys.", "orange");
             }
         }
     }
