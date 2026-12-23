@@ -1084,6 +1084,15 @@ void main() {
             string uKey = TUB_TYPES[uk];
             if (contains_text(TUB_GRANTS[uKey], elem) && simTubTurnsLeft[uKey] > maxExistingUptime) maxExistingUptime = simTubTurnsLeft[uKey];
         }
+        if (debugMode) {
+            // Audit trail for the window math: dump the whole uptime sim at
+            // snapshot time so the tick chain can be verified end-to-end.
+            string simDump = "";
+            for (int dk = 0; dk < count(TUB_TYPES); dk++) {
+                simDump += TUB_TYPES[dk] + "=" + simTubTurnsLeft[TUB_TYPES[dk]] + " ";
+            }
+            print("  [DEBUG] " + cap_first(elem) + " window snapshot, waters uptime sim: " + simDump, "blue");
+        }
 
         int tubCnt = elemMatchingTubCount[elem];
         int soaksNeeded = 0;
