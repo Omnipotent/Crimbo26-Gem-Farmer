@@ -756,14 +756,15 @@ string get_daily_prop(string baseName, string ignoreValue) {
 }
 
 // Effective value for one knob: a one-shot per-run override wins, otherwise the
-// daily property (with legacy migration). overrides is keyed by lower-cased
-// suffix ("adventures", "elements", "mingemsperturn", "dryrun", "debug").
-// get_daily_prop receives the PREFIXED base name so the daily key is
-// _crimbo26Gems_<suffix> and the legacy plain key is crimbo26Gems_<suffix>;
-// passing the bare suffix here would read "_dryrun" et al. and silently miss
-// every knob the user actually set.
+// daily property (with legacy migration). baseName is the knob's CANONICAL
+// suffix in its documented spelling ("dryRun", "minGemsPerTurn", ...): KoLmafia
+// preference names are CASE-SENSITIVE, so the camelCase spelling must reach
+// get_daily_prop verbatim (daily key _crimbo26Gems_<suffix>, legacy plain key
+// crimbo26Gems_<suffix>). The overrides map is keyed by the lower-cased suffix
+// that crimbo26Gems_once parsing produces, so the lookup lower-cases.
 string get_knob(string baseName, string ignoreValue, string[string] overrides) {
-    if (overrides contains baseName) return overrides[baseName];
+    string lowerName = to_lower_case(baseName);
+    if (overrides contains lowerName) return overrides[lowerName];
     return get_daily_prop("crimbo26Gems_" + baseName, ignoreValue);
 }
 
@@ -833,9 +834,9 @@ void main() {
     string targetElemsRaw = get_knob("elements", "", onceOverrides);
     if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
 
-    boolean dryRun = to_boolean(get_knob("dryrun", "", onceOverrides));
+    boolean dryRun = to_boolean(get_knob("dryRun", "", onceOverrides));
     DRY_RUN_MODE = dryRun; // structural guarantee: claim_poi refuses visits while dry
-    int minGemsPerTurn = to_int(get_knob("mingemsperturn", "0", onceOverrides));
+    int minGemsPerTurn = to_int(get_knob("minGemsPerTurn", "0", onceOverrides));
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
