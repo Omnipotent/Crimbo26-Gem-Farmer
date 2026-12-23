@@ -6,17 +6,22 @@ script "crimbo26_hell_gems.ash";
 //   call crimbo26_hell_gems.ash
 //
 // Optional parameters via KoLmafia properties (set once in CLI):
-//   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
-//   set crimbo26Gems_adventures = 0         (0 = use all available adventures)
-//   set crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
-//   set crimbo26Gems_dryRun = false        NOTE: 'call crimbo26_hell_gems.ash dry' does NOT enable
+//
+// DAILY (temporary, underscore = auto-cleared at rollover - per-day tuning and
+// test toggles must never leak into a later day's production run):
+//   set _crimbo26Gems_adventures = 0        (0 = use all available adventures)
+//   set _crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
+//   set _crimbo26Gems_minGemsPerTurn = 0    (value floor for today's map)
+//   set _crimbo26Gems_dryRun = false        NOTE: 'call crimbo26_hell_gems.ash dry' does NOT enable
 //                                          dry run - trailing call arguments are silently ignored
 //                                          because main() takes zero parameters (ADR Decision 4: a
 //                                          parameterized main would pop KoLmafia's input dialog on
 //                                          every plain run). Dry run is property-only.
-//   set crimbo26Gems_minGemsPerTurn = 0
+//   set _crimbo26Gems_debug = false
+//
+// PERSISTENT (stable strategy preferences; a legacy plain name is migrated once):
+//   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
 //   set crimbo26Gems_doubleDipTubs = true
-//   set crimbo26Gems_debug = false
 //
 // Daily visit ledger: every POI this script visits is recorded in the
 // "_crimbo26GemsLedger" property, which KoLmafia deletes automatically at daily
@@ -695,6 +700,26 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
     return -1;
 }
 
+// Read + one-time migration for daily properties. Underscore prefix = KoLmafia
+// DAILY (Preferences.isDaily -> cleared by resetDailies at rollover): test
+// toggles and per-day tuning must never leak into a later day's production
+// run. If a value still sits under the old plain name, move it once, clear the
+// legacy key, and say so. ignoreValue suppresses the migration for values that
+// equal the effective default (e.g. "0" for a numeric floor).
+string get_daily_prop(string baseName, string ignoreValue) {
+    string newVal = get_property("_" + baseName);
+    if (newVal == "") {
+        string legacyVal = get_property(baseName);
+        if (legacyVal != "" && legacyVal != ignoreValue) {
+            set_property("_" + baseName, legacyVal);
+            set_property(baseName, "");
+            print("[Migrated] " + baseName + " -> _" + baseName + " (daily property, auto-clears at rollover).", "orange");
+            newVal = legacyVal;
+        }
+    }
+    return newVal;
+}
+
 void main() {
     // KoLmafia echoes every set_property as "Preference X changed from A to B"
     // (Preferences.setObject, gated by logPreferenceChange). The visit ledger
@@ -710,33 +735,23 @@ void main() {
         print("Note: added " + LEDGER_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing every ledger write to the CLI.");
     }
 
-    // Optional cap on adventures to spend. Underscore prefix = KoLmafia DAILY
-    // property: auto-cleared at rollover (Preferences.resetDailies), so a cap set
-    // for one day cannot leak into later days. The old plain name persisted
-    // forever; migrate any legacy value once so old installs keep working.
+    // Optional cap on adventures to spend (daily property; see get_daily_prop).
     int advBudget = my_adventures();
-    int propAdv = to_int(get_property("_crimbo26Gems_adventures"));
-    if (propAdv == 0) {
-        int legacyAdv = to_int(get_property("crimbo26Gems_adventures"));
-        if (legacyAdv > 0) {
-            set_property("_crimbo26Gems_adventures", legacyAdv);
-            set_property("crimbo26Gems_adventures", 0);
-            print("[Migrated] crimbo26Gems_adventures -> _crimbo26Gems_adventures (daily property, auto-clears at rollover).", "orange");
-            propAdv = legacyAdv;
-        }
-    }
+    int propAdv = to_int(get_daily_prop("crimbo26Gems_adventures", "0"));
     if (propAdv > 0 && propAdv < advBudget) {
         advBudget = propAdv;
     }
 
-    string targetElemsRaw = get_property("crimbo26Gems_elements");
+    string targetElemsRaw = get_daily_prop("crimbo26Gems_elements", "");
     if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
 
-    boolean dryRun = to_boolean(get_property("crimbo26Gems_dryRun"));
-    int minGemsPerTurn = to_int(get_property("crimbo26Gems_minGemsPerTurn"));
+    boolean dryRun = to_boolean(get_daily_prop("crimbo26Gems_dryRun", ""));
+    int minGemsPerTurn = to_int(get_daily_prop("crimbo26Gems_minGemsPerTurn", "0"));
+    // Stable strategy preferences stay persistent: if you set them once, you
+    // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
     boolean maximizeYield = (get_property("crimbo26Gems_maximizeYield") == "") ? true : to_boolean(get_property("crimbo26Gems_maximizeYield"));
-    boolean debugMode = to_boolean(get_property("crimbo26Gems_debug"));
+    boolean debugMode = to_boolean(get_daily_prop("crimbo26Gems_debug", ""));
 
     string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
     string[int] parsedElems;
@@ -757,7 +772,7 @@ void main() {
     string[int] targetElems = optimize_element_order(parsedElems);
 
     print("=== Crimbo 2026: Endless Hell Labyrinth Gem Planner ===", "blue");
-    print("Adventures: " + advBudget + " | Elements: " + targetElemsRaw + " | Maximize Yield: " + maximizeYield + " | Double-Dip Tubs: " + doubleDipTubs + " | Dry Run: " + dryRun + " (property crimbo26Gems_dryRun = '" + get_property("crimbo26Gems_dryRun") + "')");
+    print("Adventures: " + advBudget + " | Elements: " + targetElemsRaw + " | Maximize Yield: " + maximizeYield + " | Double-Dip Tubs: " + doubleDipTubs + " | Dry Run: " + dryRun + " (property _crimbo26Gems_dryRun = '" + get_property("_crimbo26Gems_dryRun") + "')");
 
     LabyNode[int] nodes = scan_labyrinth(debugMode);
     print("Scanned " + count(nodes) + " unspent Gem Piles & Tubs.");

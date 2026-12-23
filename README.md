@@ -99,10 +99,10 @@ Run the script from the KoLmafia CLI:
 call crimbo26_hell_gems.ash
 ```
 
-It runs with **no popup prompts** by design — every option is a persistent KoLmafia preference instead (see [Configuration](#configuration)). A quick way to sanity-check a fresh install:
+It runs with **no popup prompts** by design — every option is a KoLmafia preference instead (daily knobs auto-clear at rollover; stable strategy preferences persist; see [Configuration](#configuration)). A quick way to sanity-check a fresh install:
 
 ```text
-set crimbo26Gems_dryRun = true
+set _crimbo26Gems_dryRun = true
 call crimbo26_hell_gems.ash
 ```
 
@@ -147,25 +147,25 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 
 | Property | Default | Description |
 | :--- | :--- | :--- |
-| `crimbo26Gems_maximizeYield` | `true` | **`true`**: Greedily allocates turns to the highest-paying piles across *all* target elements (factoring in tub soak costs).<br>**`false`**: Divides turns evenly across each target element. |
+| `crimbo26Gems_maximizeYield` | `true` | **`true`**: Greedily allocates turns to the highest-paying piles across *all* target elements (factoring in tub soak costs).<br>**`false`**: Divides turns evenly across each target element. Persistent strategy preference. |
 | `_crimbo26Gems_adventures` | `0` | Number of adventures to spend (`0` = spend all remaining `my_adventures()`). Underscore = **daily** property: auto-cleared at rollover, so a cap set for one day cannot leak into later days (the old plain name `crimbo26Gems_adventures` persisted forever; the script migrates a legacy value once). |
-| `crimbo26Gems_elements` | `hot,cold,spooky,stench,sleaze` | Comma-separated list of target gem elements to consider. |
-| `crimbo26Gems_doubleDipTubs` | `true` | **`true`**: Soaks in up to **two** different tub types per element to stack two 100-turn river buffs.<br>**`false`**: Uses at most one tub buff per element. |
-| `crimbo26Gems_minGemsPerTurn` | `0` | Minimum estimated gem payout per turn required to visit a pile (`0` = no floor). |
-| `crimbo26Gems_dryRun` | `false` | **`true`**: Simulates gear maximization, tub uptime, and pile selection without spending turns. |
-| `crimbo26Gems_debug` | `false` | **`true`**: Prints verbose JSON batch counts, skipped piles, and diagnostic details. |
+| `_crimbo26Gems_elements` | `hot,cold,spooky,stench,sleaze` | Comma-separated list of target gem elements to consider. **Daily** (temporary): auto-clears at rollover. |
+| `crimbo26Gems_doubleDipTubs` | `true` | **`true`**: Soaks in up to **two** different tub types per element to stack two 100-turn river buffs.<br>**`false`**: Uses at most one tub buff per element. Persistent strategy preference. |
+| `_crimbo26Gems_minGemsPerTurn` | `0` | Minimum estimated gem payout per turn required to visit a pile (`0` = no floor). **Daily** (temporary): auto-clears at rollover. |
+| `_crimbo26Gems_dryRun` | `false` | **`true`**: Simulates gear maximization, tub uptime, and pile selection without spending turns. **Daily** (temporary): a test toggle auto-clears at rollover so it can never leak into a production run. |
+| `_crimbo26Gems_debug` | `false` | **`true`**: Prints verbose JSON batch counts, skipped piles, and diagnostic details. **Daily** (temporary): auto-clears at rollover. |
 
 Example — cap a run at 100 adventures and farm only hot and stench piles:
 
 ```text
 set _crimbo26Gems_adventures = 100
-set crimbo26Gems_elements = hot,stench
+set _crimbo26Gems_elements = hot,stench
 ```
 
 Example — preview the plan without spending anything:
 
 ```text
-set crimbo26Gems_dryRun = true
+set _crimbo26Gems_dryRun = true
 ```
 
 ---
@@ -210,11 +210,11 @@ set crimbo26Gems_dryRun = true
 
 > **Can I see the plan before spending any adventures?**
 >
-> Yes — `set crimbo26Gems_dryRun = true`, then run the script. It simulates gear maximization, tub uptime, and pile selection, and prints projected yields without visiting anything.
+> Yes — `set _crimbo26Gems_dryRun = true`, then run the script. It simulates gear maximization, tub uptime, and pile selection, and prints projected yields without visiting anything.
 
 > **Why did it skip a pile that "requires more resistance"?**
 >
-> Pile requirements are estimated from map distance, and the script re-checks your live resistance when it arrives at each pile. If your gear cannot reach a pile, it either soaks in a tub (when one helps) or silently steps down to lower-requirement piles — it never wastes an adventure on a disabled button. You can also narrow `crimbo26Gems_elements` to the elements you can actually support.
+> Pile requirements are estimated from map distance, and the script re-checks your live resistance when it arrives at each pile. If your gear cannot reach a pile, it either soaks in a tub (when one helps) or silently steps down to lower-requirement piles — it never wastes an adventure on a disabled button. You can also narrow `_crimbo26Gems_elements` to the elements you can actually support.
 
 > **What are tubs, and why does the script soak in them?**
 >
