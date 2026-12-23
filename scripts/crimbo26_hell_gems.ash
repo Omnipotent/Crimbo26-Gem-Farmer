@@ -953,8 +953,9 @@ void main() {
         // highest-value piles everywhere instead of draining one element's
         // long tail while other elements' rich piles go unvisited. Per-element
         // hard cap = that element's buff window (waters uptime among the tub
-        // types granting it, right now, plus 100 turns per granting tub that
-        // can still be soaked), so no element is scheduled past its buff.
+        // types granting it, right now, plus 100 turns per granting tub TYPE
+        // that can still be soaked - double-dip cap: 2, or 1), so no element
+        // is scheduled past its buff.
         int[string] nextPileIdx;
         boolean[string] tubCostPaid;
         int[string] elemTurnCap;
@@ -968,7 +969,7 @@ void main() {
                     if (up > maxUp) maxUp = up;
                 }
             }
-            elemTurnCap[elem] = maxUp + (100 * elemTubRetryCount[elem]);
+            elemTurnCap[elem] = maxUp + (100 * elemMatchingTubCount[elem]);
         }
 
         QueueItem[int] queue;
@@ -1078,8 +1079,10 @@ void main() {
 
     int[string] elemPlannedTubSoaks;
     string[string] elemTubSummary;
-    string[string] elemBuffWindowLine;
     string[string] elemBuffWindowTrim;
+    int[string] elemWindowRaw;
+    int[string] elemExistingUptime;
+    int[string] elemPreTrimBudget;
 
     foreach idx, elem in targetElems {
         int elemBudget = allocatedTurns[elem];
@@ -1127,28 +1130,25 @@ void main() {
             }
         }
 
-        // Buff-window budgeting: a waters soak lasts 100 adventures FROM THE
-        // MOMENT IT LANDS, and every adventure spent anywhere ticks every
-        // active effect down. A soak therefore only covers the element's turns
-        // while (uptime now + 100 per planned soak) >= the turns planned here;
-        // otherwise the tail of the plan would mine unbuffed (gated piles or
-        // scraps). Extend the soak count until the window covers the plan,
-        // capped by the pool of tubs that actually grant this element. If even
-        // that cannot cover it, TRIM the element's turns so the plan never
-        // schedules mining outside the buff window. (maxExistingUptime was
-        // snapshotted at the top of this iteration, before the soak chain.)
-        int soakCap = elemTubRetryCount[elem];
-        int windowSoaks = 0;
-        int windowCovered = maxExistingUptime;
-        while (windowCovered < elemBudget && windowSoaks < soakCap) {
-            windowCovered += 100;
-            windowSoaks += 1;
-        }
-        if (windowSoaks > soaksNeeded) soaksNeeded = windowSoaks;
-        int buffWindow = maxExistingUptime + (soaksNeeded * 100);
-        elemBuffWindowLine[elem] = "  [Buff Window] " + cap_first(elem) + ": " + elemBudget + " turn(s) planned | waters uptime now: " + maxExistingUptime + " turn(s) + " + soaksNeeded + " planned soak(s) x 100 = " + buffWindow + " turn(s) of buff coverage.";
+        // Buff-window budgeting (NON-additive): each soak resets its own
+        // granting type's effect to 100 at land time, and every adventure
+        // spent anywhere ticks every active effect down together - so planned
+        // soaks do NOT stack coverage: double-dipping two types still yields
+        // ~100 turns from the last soak, not maxExisting + 100 per soak. A
+        // gear-only element (unbuffed res >= 51) needs no window at all.
+        // Mid-run gate hits can still buy emergency refreshes (the safety
+        // net), but the plan must not count on them. If the window cannot
+        // cover the element's turns, TRIM so the plan never schedules mining
+        // outside the buff window. (maxExistingUptime was snapshotted at the
+        // top of this iteration, before the soak chain.)
+        int buffWindow;
+        if (elemUnbuffedRes[elem] >= 51) buffWindow = elemBudget;
+        else buffWindow = (soaksNeeded > 0) ? 100 : maxExistingUptime;
+        elemWindowRaw[elem] = buffWindow;
+        elemExistingUptime[elem] = maxExistingUptime;
+        elemPreTrimBudget[elem] = elemBudget;
         if (buffWindow < elemBudget) {
-            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Only " + soakCap + " tub(s) grant " + cap_first(elem) + " resistance, so " + soaksNeeded + " soak(s) cannot cover " + elemBudget + " turns - trimming this element to " + buffWindow + " turn(s) so no mining happens outside the buff window.";
+            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Buff coverage is ~" + buffWindow + " turn(s) (" + soaksNeeded + " planned soak(s) reset their own type - they do not stack), so " + elemBudget + " turns cannot all be mined buffed - trimming to " + buffWindow + " turn(s).";
             elemBudget = buffWindow;
             allocatedTurns[elem] = buffWindow;
         }
@@ -1167,6 +1167,25 @@ void main() {
             int nextVal = tRem - (elemBudget + soaksNeeded);
             simTubTurnsLeft[tKey] = (nextVal > 0) ? nextVal : 0;
         }
+    }
+
+    // Redistribute the turns trimmed off by the honest (non-additive) window:
+    // elements whose window still has headroom take the freed turns in
+    // execution order, so trimmed adventures are not wasted on the floor.
+    int freedTurns = 0;
+    foreach idx, elem in targetElems {
+        freedTurns += elemPreTrimBudget[elem] - allocatedTurns[elem];
+    }
+    foreach idx, elem in targetElems {
+        if (freedTurns <= 0) break;
+        int headroom = elemWindowRaw[elem] - allocatedTurns[elem];
+        if (headroom <= 0) continue;
+        int take = (freedTurns < headroom) ? freedTurns : headroom;
+        allocatedTurns[elem] += take;
+        freedTurns -= take;
+    }
+    if (freedTurns > 0) {
+        print("  [Budget] " + freedTurns + " turn(s) had no element with buff-window headroom left to take them - left unspent rather than mined unbuffed.", "orange");
     }
 
     int totalEstimatedGems = 0;
@@ -1225,9 +1244,7 @@ void main() {
         if (elemTubSummary[elem] != "") {
             print("  Tub Uptime Plan: " + elemTubSummary[elem]);
         }
-        if (elemBuffWindowLine[elem] != "") {
-            print(elemBuffWindowLine[elem], "blue");
-        }
+        print("  [Buff Window] " + cap_first(elem) + ": " + turnsForThisElem + " turn(s) planned | waters uptime now: " + elemExistingUptime[elem] + " turn(s) + " + elemPlannedTubSoaks[elem] + " planned soak(s); coverage ~" + elemWindowRaw[elem] + " turn(s) (soaks reset their own type - they do not stack).", "blue");
         if (elemBuffWindowTrim[elem] != "") {
             print(elemBuffWindowTrim[elem], "orange");
         }
@@ -1255,6 +1272,7 @@ void main() {
             maximize(MAX_STRINGS[elem], false);
 
             boolean[string] tubsSoakedThisRun;
+            boolean[string] typesLandedThisRun;
             int soaksSpentCount = 0;
             int soaksTriedCount = 0;
             int resBaseline = get_live_resistance_levels(elem);
@@ -1272,14 +1290,18 @@ void main() {
                     if (my_adventures() <= 1) break;
                     LabyNode soakTub = elemTubRetry[elem, rc];
                     if (tubsSoakedThisRun contains soakTub.name) continue;
+                    // A type already landed this run only REFRESHES (same
+                    // effect, zero res gain) - spend the slot on a different
+                    // granting type so double-dip actually stacks two bonuses.
+                    if (typesLandedThisRun contains soakTub.element) continue;
                     if (active_turns_for_tub_type(soakTub.element) >= farmTurns + tubTurns) continue; // uptime already covers the whole plan; a short-uptime type stays refreshable as planned
                     probes += 1;
                     print("  [Tub Probe " + probes + "] " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ") dist " + soakTub.dist + " grants " + TUB_GRANTS[soakTub.element] + " - soaking for " + elem + "...", "blue");
                     int advBeforeProbe = my_adventures();
                     // Snapshot res for BOTH granted elements so the landed soak
-                    // can report its true per-element bonus: the distance-scaling
-                    // law of waters bonuses is still unverified (observed +6 at
-                    // dist 49-64), so every soak measures it in-game.
+                    // can report its true per-element bonus: the waters bonus
+                    // law is a two-point fit (dist 49-64 -> +6, dist 1161 -> +21)
+                    // and every soak measures it in-game for future refinement.
                     int[string] preResByGrant;
                     matcher grantM = create_matcher("([^,]+)", TUB_GRANTS[soakTub.element]);
                     while (find(grantM)) {
@@ -1303,6 +1325,7 @@ void main() {
                             grantDeltas += cap_first(gElem) + " " + gPre + " -> " + get_live_resistance_levels(gElem) + "; ";
                         }
                         print("  [Tub OK] " + soakTub.name + " at dist " + soakTub.dist + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + grantDeltas + "(waters turns: " + soakEffectTurns + ").", "blue");
+                        typesLandedThisRun[soakTub.element] = true;
                         slotLanded = true;
                         break;
                     }
