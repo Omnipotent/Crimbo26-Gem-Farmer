@@ -23,6 +23,12 @@ script "crimbo26_hell_gems.ash";
 //   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
 //   set crimbo26Gems_doubleDipTubs = true
 //
+// PER-RUN (one-shot, consumed and cleared by the script - cannot leak):
+//   set crimbo26Gems_once = dryRun=true,adventures=50
+//   call crimbo26_hell_gems.ash
+// main() takes zero parameters, so call arguments cannot carry settings;
+// crimbo26Gems_once is the per-run channel for any of the daily knobs.
+//
 // Daily visit ledger: every POI this script visits is recorded in the
 // "_crimbo26GemsLedger" property, which KoLmafia deletes automatically at daily
 // rollover (underscore-prefixed properties are dailies - Preferences.resetDailies).
@@ -720,6 +726,14 @@ string get_daily_prop(string baseName, string ignoreValue) {
     return newVal;
 }
 
+// Effective value for one knob: a one-shot per-run override wins, otherwise the
+// daily property (with legacy migration). overrides is keyed by lower-cased
+// suffix ("adventures", "elements", "mingemsperturn", "dryrun", "debug").
+string get_knob(string baseName, string ignoreValue, string[string] overrides) {
+    if (overrides contains baseName) return overrides[baseName];
+    return get_daily_prop(baseName, ignoreValue);
+}
+
 void main() {
     // KoLmafia echoes every set_property as "Preference X changed from A to B"
     // (Preferences.setObject, gated by logPreferenceChange). The visit ledger
@@ -735,23 +749,58 @@ void main() {
         print("Note: added " + LEDGER_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing every ledger write to the CLI.");
     }
 
+    // One-shot per-run overrides: "set crimbo26Gems_once = dryRun=true,adventures=50"
+    // then call. main() takes zero parameters (ADR Decision 4), so call arguments
+    // cannot carry these - this property is the per-run channel. It is consumed
+    // and cleared here, so an override can never leak into a later run.
+    string[string] onceOverrides;
+    string onceRaw = get_property("crimbo26Gems_once");
+    if (onceRaw != "") {
+        set_property("crimbo26Gems_once", "");
+        string[int] onceParts = split_string(to_lower_case(onceRaw), ",");
+        string onceApplied = "";
+        string onceIgnored = "";
+        foreach oi, op in onceParts {
+            int eqPos = index_of(op, "=");
+            if (eqPos < 0) {
+                onceIgnored += (onceIgnored == "" ? "" : ", ") + op;
+                continue;
+            }
+            string ok = trim_str(substring(op, 0, eqPos));
+            string ov = trim_str(substring(op, eqPos + 1));
+            string lk = to_lower_case(ok);
+            if (lk != "" && substring(lk, 0, 1) == "_") lk = substring(lk, 1); // tolerate a leading underscore
+            if (index_of(lk, "crimbo26gems_") == 0) lk = substring(lk, 13); // tolerate the full prefix
+            if (lk == "adventures" || lk == "elements" || lk == "mingemsperturn" || lk == "dryrun" || lk == "debug") {
+                onceOverrides[lk] = ov;
+                onceApplied += (onceApplied == "" ? "" : ", ") + lk + "=" + ov;
+            } else {
+                onceIgnored += (onceIgnored == "" ? "" : ", ") + ok;
+            }
+        }
+        print("[Once] Per-run overrides (consumed and cleared now): " + ((onceApplied != "") ? onceApplied : "none"), "blue");
+        if (onceIgnored != "") {
+            print("[Once] Ignored unknown key(s): " + onceIgnored + " (valid: adventures, elements, minGemsPerTurn, dryRun, debug)", "orange");
+        }
+    }
+
     // Optional cap on adventures to spend (daily property; see get_daily_prop).
     int advBudget = my_adventures();
-    int propAdv = to_int(get_daily_prop("crimbo26Gems_adventures", "0"));
+    int propAdv = to_int(get_knob("adventures", "0", onceOverrides));
     if (propAdv > 0 && propAdv < advBudget) {
         advBudget = propAdv;
     }
 
-    string targetElemsRaw = get_daily_prop("crimbo26Gems_elements", "");
+    string targetElemsRaw = get_knob("elements", "", onceOverrides);
     if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
 
-    boolean dryRun = to_boolean(get_daily_prop("crimbo26Gems_dryRun", ""));
-    int minGemsPerTurn = to_int(get_daily_prop("crimbo26Gems_minGemsPerTurn", "0"));
+    boolean dryRun = to_boolean(get_knob("dryrun", "", onceOverrides));
+    int minGemsPerTurn = to_int(get_knob("mingemsperturn", "0", onceOverrides));
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
     boolean maximizeYield = (get_property("crimbo26Gems_maximizeYield") == "") ? true : to_boolean(get_property("crimbo26Gems_maximizeYield"));
-    boolean debugMode = to_boolean(get_daily_prop("crimbo26Gems_debug", ""));
+    boolean debugMode = to_boolean(get_knob("debug", "", onceOverrides));
 
     string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
     string[int] parsedElems;

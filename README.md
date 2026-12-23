@@ -108,6 +108,8 @@ call crimbo26_hell_gems.ash
 
 > **Note:** dry run is property-only. `call crimbo26_hell_gems.ash dry` does **not** enable it — `main()` takes zero parameters by design (a parameterized `main` would make KoLmafia pop an input dialog on every plain run), so trailing call arguments are silently ignored. Run with no arguments and set/reset the property instead.
 
+> **Invocation form:** `call crimbo26_hell_gems.ash` and the bare name `crimbo26_hell_gems` are equivalent — KoLmafia falls back to a script call for any input that is not a CLI command, and the `.ash` extension is optional (`.js`, `.cli`, `.txt` are tried too). Docs use the explicit `call` form because it is unambiguous.
+
 A dry run prints the full plan — gear simulation, tub soak scheduling, pile selection, and projected yields — without visiting a single Point of Interest.
 
 ### Example output
@@ -154,6 +156,7 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 | `_crimbo26Gems_minGemsPerTurn` | `0` | Minimum estimated gem payout per turn required to visit a pile (`0` = no floor). **Daily** (temporary): auto-clears at rollover. |
 | `_crimbo26Gems_dryRun` | `false` | **`true`**: Simulates gear maximization, tub uptime, and pile selection without spending turns. **Daily** (temporary): a test toggle auto-clears at rollover so it can never leak into a production run. |
 | `_crimbo26Gems_debug` | `false` | **`true`**: Prints verbose JSON batch counts, skipped piles, and diagnostic details. **Daily** (temporary): auto-clears at rollover. |
+| `crimbo26Gems_once` | *(empty)* | Per-run overrides: `key=value,key=value` for any daily knob (`adventures`, `elements`, `minGemsPerTurn`, `dryRun`, `debug`). Consumed and cleared by the run, so it can never leak into a later run. |
 
 Example — cap a run at 100 adventures and farm only hot and stench piles:
 
@@ -166,6 +169,13 @@ Example — preview the plan without spending anything:
 
 ```text
 set _crimbo26Gems_dryRun = true
+```
+
+Example — per-run overrides without touching the daily knobs:
+
+```text
+set crimbo26Gems_once = dryRun=true,adventures=50
+call crimbo26_hell_gems.ash
 ```
 
 ---
@@ -211,6 +221,10 @@ set _crimbo26Gems_dryRun = true
 > **Can I see the plan before spending any adventures?**
 >
 > Yes — `set _crimbo26Gems_dryRun = true`, then run the script. It simulates gear maximization, tub uptime, and pile selection, and prints projected yields without visiting anything.
+
+> **Can I set options for just one run?**
+>
+> Yes — `set crimbo26Gems_once = dryRun=true,adventures=50` then `call crimbo26_hell_gems.ash`. The script consumes and clears the property, so the next run is unaffected. Call arguments (`call crimbo26_hell_gems.ash (dryRun=true)`) do **not** work: `main()` takes zero parameters, so KoLmafia silently drops them.
 
 > **Why did it skip a pile that "requires more resistance"?**
 >
