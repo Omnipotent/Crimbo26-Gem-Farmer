@@ -18,6 +18,14 @@ script "crimbo26_hell_gems.ash";
 //                                          parameterized main would pop KoLmafia's input dialog on
 //                                          every plain run). Dry run is property-only.
 //   set _crimbo26Gems_debug = false
+//   set _crimbo26Gems_stop = true          stop channel: checked between every
+//                                          adventure (see STOP_REQUESTED below).
+//                                          Cleared at the start of every run so
+//                                          a stale value can never abort a fresh
+//                                          one. A flag file works too (see below):
+//                                          the CLI input box is busy while a
+//                                          script runs, so a property you cannot
+//                                          type mid-run is not a stop channel.
 //
 // PERSISTENT (stable strategy preferences; a legacy plain name is migrated once):
 //   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
@@ -109,6 +117,21 @@ TUB_TYPES[4] = "hot";
 // scream in red instead.
 boolean DRY_RUN_MODE = false;
 
+// Mid-run stop state. KoLmafia's own stop affordances do not reach this script's
+// loops: it never calls adventure() (it spins on visit_url + run_choice in raw
+// for-loops), and the CLI input box is busy while a script runs, so neither a
+// typed command nor a GUI stop is guaranteed to land between adventures. The
+// script therefore polls its own stop channels at every loop iteration that can
+// spend an adventure (element loop, soak-probe loop, emergency-probe loop,
+// mining loop):
+//   set _crimbo26Gems_stop = true                     (daily property)
+//   create crimbo26_stop.flag in the KoLmafia settings folder (the folder that
+//   holds omnizero_prefs.txt) - a file on disk is writable mid-run without CLI.
+// Both are cleared/consumed at the start of every run, so neither can abort a
+// fresh run that began after the stop request was meant for a previous one.
+boolean STOP_REQUESTED = false;
+string STOP_FLAG_PROP = "_crimbo26Gems_stop";
+
 // Max tub probes per soak slot / emergency refresh before declaring failure.
 // Every probe/soak line prints its exact adventure delta, so the cost model is
 // verified in-run instead of assumed: spent-tub visits are expected to be free
@@ -117,6 +140,43 @@ boolean DRY_RUN_MODE = false;
 // normal maps the granting pool is small, so this effectively means "try every
 // tub".
 int TUB_PROBE_CAP = 25;
+
+// Actual-yield telemetry: per-element sums of the TRUE gem counts landed by the
+// mining loop (item_amount delta across each claim), so the run reports what the
+// map actually paid instead of only the estReqRes*2 projection.
+int[string] RUN_ACTUAL_GEMS;
+int[string] RUN_ACTUAL_COUNT;
+
+// Resolve the KoLmafia settings folder (the one holding omnizero_prefs.txt) from
+// KoLmafia's own settingsFile/settingsDirectory property; empty string if neither
+// is available, in which case the flag-file channel is disabled and the property
+// channel remains.
+string stopFlagPath() {
+    string sf = get_property("settingsFile");
+    if (sf == "") sf = get_property("settingsDirectory");
+    if (sf == "") return "";
+    matcher dirM = create_matcher("^(.*[\\\\/])[^\\\\/]*$", sf);
+    if (!find(dirM)) return "";
+    return group(dirM, 1) + "crimbo26_stop.flag";
+}
+
+boolean stopRequested() {
+    if (get_property(STOP_FLAG_PROP) == "true") return true;
+    string flagPath = stopFlagPath();
+    if (flagPath != "" && file_exists(flagPath)) return true;
+    return false;
+}
+
+// Flip STOP_REQUESTED once and print a single orange line naming the channel and
+// the ledger guarantee (every mined/spent/soaked location is already recorded, so
+// a re-run resumes exactly where the stop landed).
+void checkStop(string where) {
+    if (STOP_REQUESTED) return;
+    if (stopRequested()) {
+        STOP_REQUESTED = true;
+        print("[Stop] Stop requested at " + where + " (property _crimbo26Gems_stop = 'true', or crimbo26_stop.flag in the KoLmafia settings folder). Halting between adventures; the visit ledger keeps every mined/spent/soaked location, so a re-run resumes exactly here.", "orange");
+    }
+}
 
 // ============================================================================
 // Daily visit ledger
@@ -858,6 +918,19 @@ void main() {
     boolean maximizeYield = (get_property("crimbo26Gems_maximizeYield") == "") ? true : to_boolean(get_property("crimbo26Gems_maximizeYield"));
     boolean debugMode = to_boolean(get_knob("debug", "", onceOverrides));
 
+    // Consume any stop request left over from a previous run today, then name the
+    // stop channels in the log so the user always knows where to drop the flag.
+    if (get_property(STOP_FLAG_PROP) == "true") {
+        set_property(STOP_FLAG_PROP, "");
+        print("[Stop] Cleared a stale " + STOP_FLAG_PROP + " = 'true' left by a previous run - a fresh run must not start pre-aborted.", "orange");
+    }
+    string stopFlagAtStart = stopFlagPath();
+    if (stopFlagAtStart != "" && file_exists(stopFlagAtStart)) {
+        delete_file(stopFlagAtStart);
+        print("[Stop] Removed a stale stop flag file left by a previous run (" + stopFlagAtStart + ").", "orange");
+    }
+    print("Stop channels (checked between every adventure): set _crimbo26Gems_stop = true, or create a file named crimbo26_stop.flag in " + ((stopFlagAtStart != "") ? stopFlagAtStart : "(KoLmafia settings folder unknown - property channel only)"), "blue");
+
     string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
     string[int] parsedElems;
     int validCount = 0;
@@ -1192,6 +1265,8 @@ void main() {
     int totalTurnsPlanned = 0;
 
     foreach idx, elem in targetElems {
+        checkStop("element " + cap_first(elem) + " execution");
+        if (STOP_REQUESTED) break;
         int turnsForThisElem = allocatedTurns[elem];
 
         // Starved: the plan gave this element turns, but earlier elements (or their
@@ -1288,6 +1363,8 @@ void main() {
                 boolean slotLanded = false;
                 for (int rc = 0; rc < elemTubRetryCount[elem] && probes < TUB_PROBE_CAP; rc++) {
                     if (my_adventures() <= 1) break;
+                    checkStop("soak-probing tubs for " + cap_first(elem));
+                    if (STOP_REQUESTED) break;
                     LabyNode soakTub = elemTubRetry[elem, rc];
                     if (tubsSoakedThisRun contains soakTub.name) continue;
                     // A type already landed this run only REFRESHES (same
@@ -1354,13 +1431,23 @@ void main() {
 
             for (int pIdx = 0; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
                 if (my_adventures() <= 0) break;
+                checkStop("mining " + cap_first(elem) + " piles");
+                if (STOP_REQUESTED) break;
 
                 LabyNode targetPile = elemPiles[elem, pIdx];
+                int gemsBefore = item_amount(GEM_ITEM_MAP[elem]);
                 int status = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
 
                 if (status == 1) {
                     minedCount += 1;
-                    print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
+                    // TRUE landed yield (item_amount delta), not the projection:
+                    // the [n/N] line shows what the map actually paid, so a yield
+                    // collapse is visible the pile it happened on instead of at
+                    // the element summary.
+                    int gained = item_amount(GEM_ITEM_MAP[elem]) - gemsBefore;
+                    RUN_ACTUAL_GEMS[elem] += gained;
+                    RUN_ACTUAL_COUNT[elem] += 1;
+                    print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") (+" + gained + " gems)");
                 } else if (status == 2) {
                     spentCount += 1;
                 } else if (status == 0) {
@@ -1375,6 +1462,8 @@ void main() {
                         for (int ec = 0; ec < elemTubRetryCount[elem] && eProbes < TUB_PROBE_CAP; ec++) {
                             if (get_live_resistance_levels(elem) >= needRes) break;
                             if (my_adventures() <= 1) break;
+                            checkStop("emergency tub-probing for " + cap_first(elem));
+                            if (STOP_REQUESTED) break;
                             LabyNode refreshTub = elemTubRetry[elem, ec];
                             if (tubsSoakedThisRun contains refreshTub.name) continue;
                             if (active_turns_for_tub_type(refreshTub.element) >= 10) continue; // this tub type already buffed
@@ -1402,6 +1491,9 @@ void main() {
                 }
             }
 
+            if (RUN_ACTUAL_COUNT contains elem && RUN_ACTUAL_COUNT[elem] > 0) {
+                print("  [Actual] " + cap_first(elem) + ": ~" + RUN_ACTUAL_GEMS[elem] + " gems landed across " + RUN_ACTUAL_COUNT[elem] + " mined pile(s) (avg ~" + (RUN_ACTUAL_GEMS[elem] / RUN_ACTUAL_COUNT[elem]) + ") vs projected ~" + estElemYield + ".", "blue");
+            }
             if (rejectedCount > 0) {
                 print("  Summary: skipped " + rejectedCount + " pile(s) gated by " + cap_first(elem) + " resistance (live: " + get_live_resistance_levels(elem) + "). Gated piles are NOT spent - they remain available for future runs once your resistance is high enough.", "orange");
             }

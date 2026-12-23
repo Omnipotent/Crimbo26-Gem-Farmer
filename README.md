@@ -262,6 +262,25 @@ For manual filtering inside the Endless Hell Labyrinth Accessible Mode filter bo
 
 ---
 
+## Stopping A Run Mid-Flight
+
+The script polls two stop channels at EVERY loop iteration that can spend an adventure (mining loop, tub-soak probes, emergency-refresh probes, element loop):
+
+- `set _crimbo26Gems_stop = true` — daily property.
+- Create a file named `crimbo26_stop.flag` in the KoLmafia settings folder (the folder holding `omnizero_prefs.txt`). The run header prints the exact resolved path on its "Stop channels" line.
+
+On detection the script prints one orange `[Stop]` line and halts between adventures. The visit ledger already holds every mined/spent/soaked location, so a re-run resumes exactly where the stop landed. Both channels are cleared at the start of every run (property reset, flag file deleted), so a stop request aimed at a previous run can never pre-abort a fresh one.
+
+Why self-polled channels: the script never calls `adventure()` — it spins on `visit_url` + `run_choice` in raw for-loops — and the KoLmafia CLI input box is busy while a script runs. In the 2026-12-23 live run, KoLmafia-side stop attempts did not halt the run, so the stop is now checked inside the script's own loops, where it is guaranteed to land between adventures.
+
+## What Each Mined Line Reports (Yield Telemetry)
+
+- Every `[n/N] Mined ...` line ends with `(N gems)— the TRUE `item_amount` delta for that pile, not the projection.
+- Each element closes with a blue `[Actual]` line: gems landed across mined piles, the average, and the projection it is compared against.
+- Observed distribution (2026-12-23 live run, 43 cold piles): payout tracks Manhattan distance — dist < 210 → 16-20 gems; dist 430-520 → 20-40; dist > 730 → 40-102. The plan mines best-first (estimate, which is monotonic in distance), so yields DECLINING through a run are the shape of the map, not a regression: once the far piles are mined, every remaining eligible pile is a scrap.
+- The `estReqRes * 2` projection is an ordinal proxy fitted to distance, not a calibrated payout law (see ADR 21 for the measured anchors).
+- To cut the low-value tail yourself: `set _crimbo26Gems_minGemsPerTurn = 40` (estimated-gems floor per pile; default 0). Honest trade-off: a refused pile stays eligible for future runs (the ledger does not mark it spent), but its adventure goes unspent — an unspent adventure earns 0 gems, so the floor trades gems for wall-clock time and signal clarity, not the other way round.
+
 ## Development
 
 - Source: [github.com/Omnipotent/Crimbo26-Gem-Farmer](https://github.com/Omnipotent/Crimbo26-Gem-Farmer) — bug reports and pull requests are welcome via [GitHub issues](https://github.com/Omnipotent/Crimbo26-Gem-Farmer/issues).
