@@ -1340,7 +1340,7 @@ void main() {
                 isRollover = true;
             } else {
                 print("-----------------------------------------");
-                print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan.", "orange");
+                print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan" + ((ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) ? (" - all " + ELEM_BELOW_FLOOR[elem] + " remaining unspent pile(s) pay below the floor (minGemsPerTurn = " + minGemsPerTurn + ")") : " (no eligible piles remain unspent today - the visit ledger has them)"), "orange");
                 continue;
             }
         }
@@ -1384,7 +1384,7 @@ void main() {
         }
         print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
         if (ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) {
-            print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor). Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine them anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
+            print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor); budget/buff-window left " + ((elemPileCounts[elem] > farmTurns) ? (elemPileCounts[elem] - farmTurns) : 0) + " above-floor pile(s) unmined as well. Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine the below-floor ones anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
         }
 
         int liveResNow = get_live_resistance_levels(elem);
