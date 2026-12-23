@@ -813,6 +813,12 @@ void main() {
     if (propAdv > 0 && propAdv < advBudget) {
         advBudget = propAdv;
     }
+    // A cap must never be silent again (a stale value once capped a run with
+    // the user having set nothing that day): every run the cap binds, name the
+    // source and the uncap command in the log.
+    if (propAdv > 0 && propAdv < my_adventures()) {
+        print("[Budget] Adventure cap active: " + propAdv + " of " + my_adventures() + " (source: the daily property _crimbo26Gems_adventures or a crimbo26Gems_once override). To uncap: set _crimbo26Gems_adventures = 0.", "orange");
+    }
 
     string targetElemsRaw = get_knob("elements", "", onceOverrides);
     if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
