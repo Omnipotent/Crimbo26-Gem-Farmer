@@ -106,6 +106,8 @@ set crimbo26Gems_dryRun = true
 call crimbo26_hell_gems.ash
 ```
 
+> **Note:** dry run is property-only. `call crimbo26_hell_gems.ash dry` does **not** enable it — `main()` takes zero parameters by design (a parameterized `main` would make KoLmafia pop an input dialog on every plain run), so trailing call arguments are silently ignored. Run with no arguments and set/reset the property instead.
+
 A dry run prints the full plan — gear simulation, tub soak scheduling, pile selection, and projected yields — without visiting a single Point of Interest.
 
 ### Example output
@@ -172,7 +174,7 @@ set crimbo26Gems_dryRun = true
 
 1. **Map & POI Discovery (`scan_labyrinth`)**:
    - Fetches `crimbo26.php` via **HTTP GET** (`visit_url("crimbo26.php", false)`) to read grid dimensions (`N = 1333`, `C = 666`) and prototype definitions (`"protos"`).
-   - Paginates `crimbo26.php?action=updates&since=<seq>` via HTTP GET to collect every unlocked room tuple (`[tileIdx, state, extra, protoId, "Title", ...]`), plus the `spent` and `acchidden` tile arrays.
+   - Paginates `crimbo26.php?action=updates&since=<seq>` via HTTP GET to collect every unlocked room tuple (`[tileIdx, state, extra, protoId, "Title", ...]`), plus the `acchidden` tile array. The feed has **no `spent` key** — observed batch-1 keys are `i k more n protos rooms seq spentshared towers`. `spentshared` is parsed (and cross-checked against the daily visit ledger in debug mode), but is not yet used as a scan filter until its semantics are confirmed; same-day re-visits are already handled by the ledger.
    - Converts `tileIdx` into signed map coordinates (`x = (tileIdx % N) - C`, `y = (tileIdx / N) - C`) and Manhattan distance (`|x| + |y|`).
    - Filters strictly for unspent, unhidden Gem Piles (`kind == "trial"`) and Tubs (`kind == "hottub"`).
    - Excludes every location recorded in the **daily visit ledger** (`_crimbo26GemsLedger`, deleted automatically at rollover): piles/tubs already mined, spent, or soaked today are skipped instead of re-walked into, and piles refused earlier keep their TRUE `(requires N ...)` requirement instead of the distance estimate.

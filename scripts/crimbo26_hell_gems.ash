@@ -9,7 +9,11 @@ script "crimbo26_hell_gems.ash";
 //   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
 //   set crimbo26Gems_adventures = 0         (0 = use all available adventures)
 //   set crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
-//   set crimbo26Gems_dryRun = false
+//   set crimbo26Gems_dryRun = false        NOTE: 'call crimbo26_hell_gems.ash dry' does NOT enable
+//                                          dry run - trailing call arguments are silently ignored
+//                                          because main() takes zero parameters (ADR Decision 4: a
+//                                          parameterized main would pop KoLmafia's input dialog on
+//                                          every plain run). Dry run is property-only.
 //   set crimbo26Gems_minGemsPerTurn = 0
 //   set crimbo26Gems_doubleDipTubs = true
 //   set crimbo26Gems_debug = false
@@ -232,6 +236,7 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
     }
 
     boolean[int] spentTiles;
+    boolean[int] sharedSpentTiles; // parsed from the feed's "spentshared" key (see scan loop)
     boolean[int] hiddenTiles;
     string[int] rawRooms;
     int rawRoomCount = 0;
@@ -265,6 +270,35 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
             }
         }
 
+        // The updates feed has no "spent" key - observed keys are:
+        // i k more n protos rooms seq spentshared towers. Parse "spentshared"
+        // the same way and cross-check it against the visit ledger below.
+        // NOT used as a scan filter yet: "shared" may have a specific meaning
+        // (some rooms carry a non-zero field-6 group id), so we verify first.
+        int sharedKeyPos = index_of(updJson, "\"spentshared\":");
+        if (sharedKeyPos >= 0) {
+            int shStart = index_of(updJson, "[", sharedKeyPos);
+            int shEnd = index_of(updJson, "]", shStart);
+            if (debugMode && pagesFetched == 1) {
+                int shDumpEnd = sharedKeyPos + 220;
+                if (shDumpEnd > length(updJson)) shDumpEnd = length(updJson);
+                print("[DEBUG] spentshared raw (first 220 chars): " + substring(updJson, sharedKeyPos, shDumpEnd));
+            }
+            if (shStart >= 0 && shEnd > shStart && shStart <= sharedKeyPos + 16) {
+                string shStr = substring(updJson, shStart + 1, shEnd);
+                int shCount = 0;
+                string[int] shList = split_string(shStr, ",");
+                foreach i, sh in shList {
+                    string cleanSh = trim_str(sh);
+                    if (is_integer(cleanSh)) {
+                        sharedSpentTiles[to_int(cleanSh)] = true;
+                        shCount += 1;
+                    }
+                }
+                if (debugMode && pagesFetched == 1) print("[DEBUG] spentshared parsed entries (batch 1): " + shCount);
+            }
+        }
+
         int hidKeyPos = index_of(updJson, "\"acchidden\":");
         if (hidKeyPos >= 0) {
             int hStart = index_of(updJson, "[", hidKeyPos);
@@ -290,6 +324,12 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
                 keyList = keyList + k + " ";
             }
             print("[DEBUG] Update batch 1 JSON keys: " + keyList);
+            int twPos = index_of(updJson, "\"towers\":");
+            if (twPos >= 0) {
+                int twDumpEnd = twPos + 160;
+                if (twDumpEnd > length(updJson)) twDumpEnd = length(updJson);
+                print("[DEBUG] towers raw (first 160 chars): " + substring(updJson, twPos, twDumpEnd));
+            }
         }
 
         int roomsKeyPos = index_of(updJson, "\"rooms\":");
@@ -324,7 +364,23 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
     }
 
     if (debugMode) {
-        print("[DEBUG] Fetched " + pagesFetched + " update batch(es) | Total POI tuples=" + rawRoomCount + " | Spent=" + count(spentTiles));
+        print("[DEBUG] Fetched " + pagesFetched + " update batch(es) | Total POI tuples=" + rawRoomCount + " | Feed spent keys: spent=" + count(spentTiles) + " spentshared=" + count(sharedSpentTiles));
+        // Self-verifying cross-check: recompute the tile index of every location the
+        // visit ledger recorded as spent/mined/soaked and test membership in spentshared.
+        // A high hit rate confirms spentshared is the per-character spent list (and safe
+        // to use as a scan filter); ~0 confirms it is something else.
+        string led = get_property(LEDGER_PROP);
+        matcher ledM = create_matcher(";(-?[0-9]+),(-?[0-9]+):(spent|mined|soaked);", led);
+        int ledChecked = 0;
+        int ledHits = 0;
+        while (find(ledM)) {
+            int lx = to_int(group(ledM, 1));
+            int ly = to_int(group(ledM, 2));
+            int lIdx = (ly + C) * N + (lx + C);
+            ledChecked += 1;
+            if (sharedSpentTiles contains lIdx) ledHits += 1;
+        }
+        print("[DEBUG] spentshared cross-check vs ledger (spent/mined/soaked): " + ledHits + "/" + ledChecked + " matched.");
     }
 
     string[int] latestRoomByTile;
@@ -857,6 +913,8 @@ void main() {
             maximize(MAX_STRINGS[elem], false);
 
             boolean[string] tubsSoakedThisRun;
+            int soaksSpentCount = 0;
+            int soaksTriedCount = 0;
             int resBaseline = get_live_resistance_levels(elem);
             print("  [Live] " + cap_first(elem) + " Resistance before tub soaks: " + resBaseline + " (plan assumes up to " + elemTotalRes[elem] + ")", "blue");
 
@@ -870,6 +928,8 @@ void main() {
                 print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
                 int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
                 tubsSoakedThisRun[soakTub.name] = true;
+                if (soakStatus == 2) soaksSpentCount += 1;
+                else soaksTriedCount += 1;
                 int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
                 if (soakStatus == 2) {
                     print("  [Tub Spent] " + soakTub.name + " was already claimed - skipping.", "orange");
@@ -890,7 +950,9 @@ void main() {
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
-            if (tubTurns > 0 && realRes <= resBaseline) {
+            if (tubTurns > 0 && realRes <= resBaseline && soaksTriedCount == 0) {
+                print("  [Tub Note] " + soaksSpentCount + " of " + tubTurns + " planned tub(s) for " + elem + " were already used today (spent) - no soak was actually attempted, so resistance stayed at " + realRes + " (not a TUB_GRANTS problem). The ledger now remembers this; a later run will plan a different tub.", "orange");
+            } else if (tubTurns > 0 && realRes <= resBaseline) {
                 print("  [WARNING] Tub soaks did NOT raise " + cap_first(elem) + " Resistance (" + resBaseline + " -> " + realRes + "). Piles requiring more than " + realRes + " will be gated. Verify in-game which resistances each tub actually grants (see TUB_GRANTS mapping at top of script).", "red");
             }
 
