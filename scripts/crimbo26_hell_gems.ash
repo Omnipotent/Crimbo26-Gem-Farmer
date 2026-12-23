@@ -553,7 +553,12 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
         }
     }
 
-    sort eligible by -value.dist;
+    // Sort by estimated payout DESCENDING (ledger true requirement where
+    // known), farther first on ties. Allocation, projection, and execution must
+    // all walk the SAME order: allocation picks from the global value queue
+    // while execution mines this list front-to-back, so any divergence mines
+    // different piles than the plan counted.
+    sort eligible by -(value.estReqRes * 10000 - value.dist);
     return eligible;
 }
 
@@ -957,9 +962,11 @@ void main() {
         for (int ei = 0; ei < count(targetElems); ei++) {
             string qElem = targetElems[ei];
             for (int p = 0; p < elemPileCounts[qElem]; p++) {
-                // Ascending rank = descending payout; the tie-breaker keeps the
-                // buff-carryover chain order ahead on equal-value piles.
-                queue[qCount].rank = (102000 - (elemPiles[qElem, p].estReqRes * 2000)) - (1000 - ei);
+                // Ascending rank = descending payout; ties keep farther-first
+                // (the same tiebreak as the per-element list sort) and then the
+                // buff-carryover chain order, so queue order within an element
+                // equals that element's list order exactly.
+                queue[qCount].rank = ((1020000 - (elemPiles[qElem, p].estReqRes * 10000) - elemPiles[qElem, p].dist) * 10) + ei;
                 queue[qCount].elem = qElem;
                 queue[qCount].pIdx = p;
                 qCount += 1;
@@ -1064,6 +1071,16 @@ void main() {
         int elemBudget = allocatedTurns[elem];
         if (elemBudget <= 0) continue;
 
+        // Snapshot pre-existing waters uptime BEFORE the resistance chain below
+        // rewrites simTubTurnsLeft with planned soaks: reading it afterwards
+        // double-counts the element's own planned soak as existing uptime and
+        // inflates the window (observed: every element showing "uptime now: 100").
+        int maxExistingUptime = 0;
+        for (int uk = 0; uk < count(TUB_TYPES); uk++) {
+            string uKey = TUB_TYPES[uk];
+            if (contains_text(TUB_GRANTS[uKey], elem) && simTubTurnsLeft[uKey] > maxExistingUptime) maxExistingUptime = simTubTurnsLeft[uKey];
+        }
+
         int tubCnt = elemMatchingTubCount[elem];
         int soaksNeeded = 0;
         string summary = "";
@@ -1095,11 +1112,8 @@ void main() {
         // scraps). Extend the soak count until the window covers the plan,
         // capped by the pool of tubs that actually grant this element. If even
         // that cannot cover it, TRIM the element's turns so the plan never
-        // schedules mining outside the buff window.
-        int maxExistingUptime = 0;
-        foreach tKey, tRem in simTubTurnsLeft {
-            if (contains_text(TUB_GRANTS[tKey], elem) && tRem > maxExistingUptime) maxExistingUptime = tRem;
-        }
+        // schedules mining outside the buff window. (maxExistingUptime was
+        // snapshotted at the top of this iteration, before the soak chain.)
         int soakCap = elemTubRetryCount[elem];
         int windowSoaks = 0;
         int windowCovered = maxExistingUptime;
