@@ -1305,7 +1305,7 @@ void main() {
                     int[string] preResByGrant;
                     matcher grantM = create_matcher("([^,]+)", TUB_GRANTS[soakTub.element]);
                     while (find(grantM)) {
-                        string gElem = trim_str(group(1));
+                        string gElem = trim_str(group(grantM, 1));
                         preResByGrant[gElem] = get_live_resistance_levels(gElem);
                     }
                     int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
