@@ -215,7 +215,7 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
         }
 
         if (debugMode && pagesFetched == 1) {
-            matcher keyM = create_matcher("([A-Za-z_]+):", updJson);
+            matcher keyM = create_matcher("\"([A-Za-z_]+)\":", updJson);
             string[string] seenKeys;
             while (find(keyM)) {
                 seenKeys[group(keyM, 1)] = group(keyM, 1);
@@ -478,10 +478,29 @@ int claim_poi(string url, string label, boolean debugMode) {
     }
 
     if (debugMode) {
-        print("  [DEBUG] " + label + ": visit ended without detectable success (status -1). Page head:", "orange");
-        int headEnd = 300;
-        if (headEnd > length(resp)) headEnd = length(resp);
-        print("  [DEBUG] " + substring(resp, 0, headEnd));
+        print("  [DEBUG] " + label + ": visit ended without detectable success (status -1).", "orange");
+        int titleStart = index_of(to_lower_case(resp), "<title>");
+        if (titleStart >= 0) {
+            int titleEnd = index_of(to_lower_case(resp), "</title>", titleStart);
+            if (titleEnd > titleStart) {
+                print("  [DEBUG] Page title: " + substring(resp, titleStart + 7, titleEnd));
+            }
+        }
+        int kwCtx = index_of(to_lower_case(resp), "tub");
+        if (kwCtx < 0) kwCtx = index_of(to_lower_case(resp), "soak");
+        if (kwCtx < 0) kwCtx = index_of(to_lower_case(resp), "waters");
+        if (kwCtx >= 0) {
+            int kwStart = (kwCtx > 200) ? kwCtx - 200 : 0;
+            int kwEnd = kwStart + 600;
+            if (kwEnd > length(resp)) kwEnd = length(resp);
+            print("  [DEBUG] Page context around tub/soak/waters: " + substring(resp, kwStart, kwEnd));
+        } else {
+            int bodyStart = index_of(to_lower_case(resp), "<body");
+            if (bodyStart < 0) bodyStart = 200;
+            int bodyEnd = bodyStart + 700;
+            if (bodyEnd > length(resp)) bodyEnd = length(resp);
+            print("  [DEBUG] Page body snippet: " + substring(resp, bodyStart, bodyEnd));
+        }
         int anyFormPos = index_of(to_lower_case(resp), "<form");
         if (anyFormPos >= 0) {
             int anyFormEnd = anyFormPos + 500;
