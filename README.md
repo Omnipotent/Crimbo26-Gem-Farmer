@@ -148,7 +148,7 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 | Property | Default | Description |
 | :--- | :--- | :--- |
 | `crimbo26Gems_maximizeYield` | `true` | **`true`**: Greedily allocates turns to the highest-paying piles across *all* target elements (factoring in tub soak costs).<br>**`false`**: Divides turns evenly across each target element. |
-| `crimbo26Gems_adventures` | `0` | Number of adventures to spend (`0` = spend all remaining `my_adventures()`). |
+| `_crimbo26Gems_adventures` | `0` | Number of adventures to spend (`0` = spend all remaining `my_adventures()`). Underscore = **daily** property: auto-cleared at rollover, so a cap set for one day cannot leak into later days (the old plain name `crimbo26Gems_adventures` persisted forever; the script migrates a legacy value once). |
 | `crimbo26Gems_elements` | `hot,cold,spooky,stench,sleaze` | Comma-separated list of target gem elements to consider. |
 | `crimbo26Gems_doubleDipTubs` | `true` | **`true`**: Soaks in up to **two** different tub types per element to stack two 100-turn river buffs.<br>**`false`**: Uses at most one tub buff per element. |
 | `crimbo26Gems_minGemsPerTurn` | `0` | Minimum estimated gem payout per turn required to visit a pile (`0` = no floor). |
@@ -158,7 +158,7 @@ All settings persist across sessions via KoLmafia preferences (`set <property> =
 Example — cap a run at 100 adventures and farm only hot and stench piles:
 
 ```text
-set crimbo26Gems_adventures = 100
+set _crimbo26Gems_adventures = 100
 set crimbo26Gems_elements = hot,stench
 ```
 
@@ -190,6 +190,7 @@ set crimbo26Gems_dryRun = true
      - **Cold Tub** $\rightarrow$ *Waters of Lethe* (**Stench + Sleaze**)
      - **Spooky Tub** $\rightarrow$ *Waters of Styx* (**Sleaze + Cold**)
      - **Hot Tub** $\rightarrow$ *Waters of Acheron* (**Cold + Spooky**)
+   - **Soak retries**: the soak loop probes **every** tub granting the element (nearest first, capped at 10 probes per slot) until a soak actually lands; a spent tub is recorded in the daily ledger and the next candidate is tried. If no granting tub can land and live resistance cannot reach the plan's top pile, the element prints a red `[Tub FAILURE]` line and is skipped instead of farming blind - leftover adventures roll over to later elements. The same retry pool serves the on-gate emergency refresh.
    - Chains elements (`hot -> stench -> cold -> spooky -> sleaze`) so shared tub buffs carry across consecutive elements, then re-sorts them by allocated turns (descending; ties keep the chain) so the element the planner valued most executes first and cannot be starved by rollover elements running earlier.
    - Simulates the 100-turn countdown across all planned turns and skips soaking whenever unbuffed gear+passive levels already reach the **51** resistance cap.
 

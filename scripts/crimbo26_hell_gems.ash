@@ -74,6 +74,11 @@ TUB_GRANTS["cold"]   = "stench,sleaze";
 TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
 
+// Max tub probes per soak slot / emergency refresh before declaring failure.
+// Each spent probe costs 1 adventure, so the cap bounds waste while still
+// trying every nearby granting tub before giving up on a buff.
+int TUB_PROBE_CAP = 10;
+
 // ============================================================================
 // Daily visit ledger
 //
@@ -407,6 +412,10 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
             }
             print("[DEBUG] spentshared key range: " + shMin + " .. " + shMax + " (valid tileIdx range is 0 .. " + (N * N - 1) + "); count=" + count(sharedSpentTiles), "orange");
         }
+    } else {
+        // Ledger too young to verify (fresh day): still say so, so the verdict is
+        // never silently missing from the log.
+        print("[Scan] spentshared cross-check SKIPPED (only " + ledChecked + " ledger-confirmed location(s) today; 10+ needed to verify) - the feed list is NOT used as a filter; the visit ledger remains the authority.", "orange");
     }
 
     string[int] latestRoomByTile;
@@ -701,8 +710,21 @@ void main() {
         print("Note: added " + LEDGER_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing every ledger write to the CLI.");
     }
 
+    // Optional cap on adventures to spend. Underscore prefix = KoLmafia DAILY
+    // property: auto-cleared at rollover (Preferences.resetDailies), so a cap set
+    // for one day cannot leak into later days. The old plain name persisted
+    // forever; migrate any legacy value once so old installs keep working.
     int advBudget = my_adventures();
-    int propAdv = to_int(get_property("crimbo26Gems_adventures"));
+    int propAdv = to_int(get_property("_crimbo26Gems_adventures"));
+    if (propAdv == 0) {
+        int legacyAdv = to_int(get_property("crimbo26Gems_adventures"));
+        if (legacyAdv > 0) {
+            set_property("_crimbo26Gems_adventures", legacyAdv);
+            set_property("crimbo26Gems_adventures", 0);
+            print("[Migrated] crimbo26Gems_adventures -> _crimbo26Gems_adventures (daily property, auto-clears at rollover).", "orange");
+            propAdv = legacyAdv;
+        }
+    }
     if (propAdv > 0 && propAdv < advBudget) {
         advBudget = propAdv;
     }
@@ -751,6 +773,8 @@ void main() {
     int[string] elemTotalRes;
     LabyNode[string, int] elemMatchingTubs;
     int[string] elemMatchingTubCount;
+    LabyNode[string, int] elemTubRetry;
+    int[string] elemTubRetryCount;
     LabyNode[string, int] elemPiles;
     int[string] elemPileCounts;
 
@@ -771,6 +795,22 @@ void main() {
         }
         if (maxPossibleRes > 51) maxPossibleRes = 51;
         elemTotalRes[elem] = maxPossibleRes;
+
+        // Full retry pool for tub soaks: EVERY tub that grants this element's
+        // resistance (not just one per type / capped at two), nearest first. The
+        // soak loops probe this list until a soak actually lands, so a single
+        // spent tub can no longer end the buff hunt.
+        LabyNode[int] retryTubs;
+        int retryCount = 0;
+        foreach ri, rn in nodes {
+            if (rn.category == "tub" && (TUB_GRANTS contains rn.element) && contains_text(TUB_GRANTS[rn.element], elem)) {
+                retryTubs[retryCount] = rn;
+                retryCount += 1;
+            }
+        }
+        if (retryCount > 0) sort retryTubs by value.dist;
+        elemTubRetry[elem] = retryTubs;
+        elemTubRetryCount[elem] = retryCount;
 
         LabyNode[int] sortedPiles = get_sorted_eligible_piles(nodes, elem, maxPossibleRes, minGemsPerTurn);
         elemPileCounts[elem] = count(sortedPiles);
@@ -878,7 +918,6 @@ void main() {
     simTubTurnsLeft["hot"]    = active_turns_for_tub_type("hot");
 
     int[string] elemPlannedTubSoaks;
-    LabyNode[string, int] elemSoakList;
     string[string] elemTubSummary;
 
     foreach idx, elem in targetElems {
@@ -900,7 +939,6 @@ void main() {
                 if (summary != "") summary += " + ";
                 summary += tubNode.name + " (" + simTubTurnsLeft[tType] + "t uptime covers " + elemBudget + "t)";
             } else if (runningRes < 51) {
-                elemSoakList[elem, soaksNeeded] = tubNode;
                 soaksNeeded += 1;
                 simTubTurnsLeft[tType] = 100;
                 runningRes += bonus;
@@ -1007,45 +1045,52 @@ void main() {
             int resBaseline = get_live_resistance_levels(elem);
             print("  [Live] " + cap_first(elem) + " Resistance before tub soaks: " + resBaseline + " (plan assumes up to " + elemTotalRes[elem] + ")", "blue");
 
-            for (int sIdx = 0; sIdx < tubTurns; sIdx++) {
-                if (my_adventures() <= 0) break;
-                LabyNode soakTub = elemSoakList[elem, sIdx];
-                if (tubsSoakedThisRun contains soakTub.name) {
-                    print("  [Tub Skip] " + soakTub.name + " already soaked this run - skipping re-soak.", "orange");
-                    continue;
+            boolean buffLanded = (tubTurns <= 0);
+            for (int sIdx = 0; sIdx < tubTurns && !buffLanded; sIdx++) {
+                // Probe EVERY tub that grants this element's resistance until one
+                // soak actually lands. A spent or failed tub is recorded in the
+                // ledger and we move to the next candidate instead of giving up
+                // after a single try - one spent tub must never end the buff hunt.
+                int probes = 0;
+                boolean slotLanded = false;
+                for (int rc = 0; rc < elemTubRetryCount[elem] && probes < TUB_PROBE_CAP; rc++) {
+                    if (my_adventures() <= 1) break;
+                    LabyNode soakTub = elemTubRetry[elem, rc];
+                    if (tubsSoakedThisRun contains soakTub.name) continue;
+                    if (active_turns_for_tub_type(soakTub.element) >= 10) continue; // this tub type already buffed
+                    probes += 1;
+                    print("  [Tub Probe " + probes + "] " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ") grants " + TUB_GRANTS[soakTub.element] + " - soaking for " + elem + "...", "blue");
+                    int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
+                    tubsSoakedThisRun[soakTub.name] = true;
+                    if (soakStatus == 2) {
+                        soaksSpentCount += 1;
+                        print("  [Tub Spent] " + soakTub.name + " already claimed today - recorded in the ledger, probing the next candidate.", "orange");
+                        continue;
+                    }
+                    soaksTriedCount += 1;
+                    int resNow = get_live_resistance_levels(elem);
+                    int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
+                    if (soakStatus == 1 || resNow > resBaseline || soakEffectTurns > 0) {
+                        print("  [Tub OK] " + soakTub.name + " soak landed after " + probes + " probe(s): " + cap_first(elem) + " res " + resBaseline + " -> " + resNow + " (waters turns: " + soakEffectTurns + ").", "blue");
+                        slotLanded = true;
+                        break;
+                    }
+                    print("  [Tub Fail] " + soakTub.name + " returned status " + soakStatus + " with no effect/res change - probing the next candidate.", "red");
                 }
-                print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
-                int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
-                tubsSoakedThisRun[soakTub.name] = true;
-                if (soakStatus == 2) soaksSpentCount += 1;
-                else soaksTriedCount += 1;
-                int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
-                if (soakStatus == 2) {
-                    print("  [Tub Spent] " + soakTub.name + " was already claimed - skipping.", "orange");
-                } else if (soakStatus != 1 && soakEffectTurns > 0) {
-                    print("  [Tub OK] " + soakTub.name + " soak applied (" + soakEffectTurns + " turns of waters effect active) despite visit status " + soakStatus + ".", "blue");
-                } else if (soakStatus != 1) {
-                    print("  [Tub Fail] Soaking " + soakTub.name + " returned status " + soakStatus + " and no waters effect is active - the soak did not apply.", "red");
-                }
-                if (debugMode) {
-                    print("  [DEBUG] Waters effects after soak - Cocytus: " + have_effect($effect[Waters of Cocytus]) + ", Pyriphlegethon: " + have_effect($effect[Waters of Pyriphlegethon]) + ", Lethe: " + have_effect($effect[Waters of Lethe]) + ", Styx: " + have_effect($effect[Waters of Styx]) + ", Acheron: " + have_effect($effect[Waters of Acheron]));
-                }
-                int resNow = get_live_resistance_levels(elem);
-                int soakDelta = resNow - resBaseline;
-                string soakDeltaTxt = "+" + soakDelta;
-                if (soakDelta < 0) soakDeltaTxt = "" + soakDelta;
-                print("  [Live] " + cap_first(elem) + " Resistance after soak: " + resNow + " (" + soakDeltaTxt + " total so far)", "blue");
+                if (slotLanded) buffLanded = true;
             }
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
-            if (tubTurns > 0 && realRes <= resBaseline && soaksTriedCount == 0) {
-                string why = (soaksSpentCount > 0)
-                    ? soaksSpentCount + " of " + tubTurns + " planned tub(s) were already used today (spent)"
-                    : "every planned tub was already soaked earlier in this run";
-                print("  [Tub Note] " + why + " - no soak was actually attempted, so resistance stayed at " + realRes + " (not a TUB_GRANTS problem).", "orange");
-            } else if (tubTurns > 0 && realRes <= resBaseline) {
-                print("  [WARNING] Tub soaks did NOT raise " + cap_first(elem) + " Resistance (" + resBaseline + " -> " + realRes + "). Piles requiring more than " + realRes + " will be gated. Verify in-game which resistances each tub actually grants (see TUB_GRANTS mapping at top of script).", "red");
+            if (!buffLanded && realRes < (topYield / 2)) {
+                // No granting tub landed and live resistance cannot even reach the
+                // plan's top pile: farming now would burn time on gated refuses and
+                // mine only scraps. Stop clean; leftovers roll over to later elements.
+                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + (topYield / 2) + ". Skipping this element's piles instead of farming blind; leftover adventures roll over to later elements.", "red");
+                continue;
+            }
+            if (tubTurns > 0 && !buffLanded) {
+                print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + (topYield / 2) + " res needed) - continuing without a soak.", "orange");
             }
 
             int minedCount = 0;
@@ -1069,23 +1114,27 @@ void main() {
                     if (rejectedCount <= 3) {
                         print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + get_live_resistance_levels(elem) + " (est. value ~" + (targetPile.estReqRes * 2) + " gems).", "orange");
                     }
-                    if (!emergencyTubTried && elemMatchingTubCount[elem] > 0 && my_adventures() > 1) {
+                    if (!emergencyTubTried && elemTubRetryCount[elem] > 0 && my_adventures() > 1) {
                         emergencyTubTried = true;
-                        for (int t = 0; t < elemMatchingTubCount[elem]; t++) {
-                            LabyNode refreshTub = elemMatchingTubs[elem, t];
+                        int needRes = targetPile.estReqRes + 1;
+                        int eProbes = 0;
+                        for (int ec = 0; ec < elemTubRetryCount[elem] && eProbes < TUB_PROBE_CAP; ec++) {
+                            if (get_live_resistance_levels(elem) >= needRes) break;
+                            if (my_adventures() <= 1) break;
+                            LabyNode refreshTub = elemTubRetry[elem, ec];
                             if (tubsSoakedThisRun contains refreshTub.name) continue;
-                            if (active_turns_for_tub_type(refreshTub.element) < 10 && my_adventures() > 1) {
-                                print("  [Need More Res] Soaking in " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ")...", "orange");
-                                int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
-                                tubsSoakedThisRun[refreshTub.name] = true;
-                                if (soakStatus == 2) {
-                                    print("  [Tub Spent] " + refreshTub.name + " was already used today - it cannot refresh resistance right now.", "orange");
-                                } else if (soakStatus != 1) {
-                                    print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + ".", "red");
-                                }
+                            if (active_turns_for_tub_type(refreshTub.element) >= 10) continue; // this tub type already buffed
+                            eProbes += 1;
+                            print("  [Need More Res] Probing " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ") (needs res > " + targetPile.estReqRes + ")...", "orange");
+                            int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
+                            tubsSoakedThisRun[refreshTub.name] = true;
+                            if (soakStatus == 2) {
+                                print("  [Tub Spent] " + refreshTub.name + " already used today - probing the next candidate.", "orange");
+                            } else if (soakStatus != 1) {
+                                print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + " - probing the next candidate.", "red");
                             }
                         }
-                        print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub soak: " + get_live_resistance_levels(elem), "blue");
+                        print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub probe(s): " + get_live_resistance_levels(elem), "blue");
                         int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
                         if (retryStatus == 1) {
                             minedCount += 1;
