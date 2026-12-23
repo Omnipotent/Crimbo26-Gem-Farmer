@@ -733,9 +733,13 @@ string get_daily_prop(string baseName, string ignoreValue) {
 // Effective value for one knob: a one-shot per-run override wins, otherwise the
 // daily property (with legacy migration). overrides is keyed by lower-cased
 // suffix ("adventures", "elements", "mingemsperturn", "dryrun", "debug").
+// get_daily_prop receives the PREFIXED base name so the daily key is
+// _crimbo26Gems_<suffix> and the legacy plain key is crimbo26Gems_<suffix>;
+// passing the bare suffix here would read "_dryrun" et al. and silently miss
+// every knob the user actually set.
 string get_knob(string baseName, string ignoreValue, string[string] overrides) {
     if (overrides contains baseName) return overrides[baseName];
-    return get_daily_prop(baseName, ignoreValue);
+    return get_daily_prop("crimbo26Gems_" + baseName, ignoreValue);
 }
 
 void main() {
@@ -987,6 +991,8 @@ void main() {
 
     int[string] elemPlannedTubSoaks;
     string[string] elemTubSummary;
+    string[string] elemBuffWindowLine;
+    string[string] elemBuffWindowTrim;
 
     foreach idx, elem in targetElems {
         int elemBudget = allocatedTurns[elem];
@@ -1015,6 +1021,35 @@ void main() {
             }
         }
 
+        // Buff-window budgeting: a waters soak lasts 100 adventures FROM THE
+        // MOMENT IT LANDS, and every adventure spent anywhere ticks every
+        // active effect down. A soak therefore only covers the element's turns
+        // while (uptime now + 100 per planned soak) >= the turns planned here;
+        // otherwise the tail of the plan would mine unbuffed (gated piles or
+        // scraps). Extend the soak count until the window covers the plan,
+        // capped by the pool of tubs that actually grant this element. If even
+        // that cannot cover it, TRIM the element's turns so the plan never
+        // schedules mining outside the buff window.
+        int maxExistingUptime = 0;
+        foreach tKey, tRem in simTubTurnsLeft {
+            if (contains_text(TUB_GRANTS[tKey], elem) && tRem > maxExistingUptime) maxExistingUptime = tRem;
+        }
+        int soakCap = elemTubRetryCount[elem];
+        int windowSoaks = 0;
+        int windowCovered = maxExistingUptime;
+        while (windowCovered < elemBudget && windowSoaks < soakCap) {
+            windowCovered += 100;
+            windowSoaks += 1;
+        }
+        if (windowSoaks > soaksNeeded) soaksNeeded = windowSoaks;
+        int buffWindow = maxExistingUptime + (soaksNeeded * 100);
+        elemBuffWindowLine[elem] = "  [Buff Window] " + cap_first(elem) + ": " + elemBudget + " turn(s) planned | waters uptime now: " + maxExistingUptime + " turn(s) + " + soaksNeeded + " planned soak(s) x 100 = " + buffWindow + " turn(s) of buff coverage.";
+        if (buffWindow < elemBudget) {
+            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Only " + soakCap + " tub(s) grant " + cap_first(elem) + " resistance, so " + soaksNeeded + " soak(s) cannot cover " + elemBudget + " turns - trimming this element to " + buffWindow + " turn(s) so no mining happens outside the buff window.";
+            elemBudget = buffWindow;
+            allocatedTurns[elem] = buffWindow;
+        }
+
         if (summary == "" && elemUnbuffedRes[elem] >= 51) {
             summary = "Skipped (Unbuffed gear/passive res " + elemUnbuffedRes[elem] + " already >= 51 cap)";
         }
@@ -1022,8 +1057,11 @@ void main() {
         elemPlannedTubSoaks[elem] = soaksNeeded;
         elemTubSummary[elem] = summary;
 
+        // Ticks for later elements: this element's mining turns plus the soaks
+        // themselves (a soak is an adventure, and every adventure reduces
+        // every active effect's remaining duration).
         foreach tKey, tRem in simTubTurnsLeft {
-            int nextVal = tRem - elemBudget;
+            int nextVal = tRem - (elemBudget + soaksNeeded);
             simTubTurnsLeft[tKey] = (nextVal > 0) ? nextVal : 0;
         }
     }
@@ -1083,6 +1121,12 @@ void main() {
         print("  Unbuffed Gear/Passive Res Levels: " + elemUnbuffedRes[elem] + " -> Effective Cap (w/ Tubs): " + elemTotalRes[elem]);
         if (elemTubSummary[elem] != "") {
             print("  Tub Uptime Plan: " + elemTubSummary[elem]);
+        }
+        if (elemBuffWindowLine[elem] != "") {
+            print(elemBuffWindowLine[elem], "blue");
+        }
+        if (elemBuffWindowTrim[elem] != "") {
+            print(elemBuffWindowTrim[elem], "orange");
         }
         if (farmTurns > 0) {
             print("  Top Pile: " + elemPiles[elem, 0].name + " at (" + elemPiles[elem, 0].x + ", " + elemPiles[elem, 0].y + ") [~" + topYield + " gems]");
