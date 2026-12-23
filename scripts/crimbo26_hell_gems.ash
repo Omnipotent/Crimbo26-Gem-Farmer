@@ -11,7 +11,11 @@ script "crimbo26_hell_gems.ash";
 // test toggles must never leak into a later day's production run):
 //   set _crimbo26Gems_adventures = 0        (0 = use all available adventures)
 //   set _crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
-//   set _crimbo26Gems_minGemsPerTurn = 0    (value floor for today's map)
+//   set _crimbo26Gems_minGemsPerTurn = 30   (value floor per pile, estimated gems;
+//                                          DEFAULT 30 ~= dist >= 464 under the
+//                                          measured payout law: piles below it
+//                                          pay scraps and are left unmined.
+//                                          0 = mine every eligible pile.)
 //   set _crimbo26Gems_dryRun = false        NOTE: 'crimbo26_hell_gems dry' does NOT enable
 //                                          dry run - trailing call arguments are silently ignored
 //                                          because main() takes zero parameters (ADR Decision 4: a
@@ -147,6 +151,11 @@ int TUB_PROBE_CAP = 25;
 int[string] RUN_ACTUAL_GEMS;
 int[string] RUN_ACTUAL_COUNT;
 
+// Per-element count of eligible piles REFUSED by the value floor
+// (_crimbo26Gems_minGemsPerTurn), printed as the [Marginal] line so the
+// floor's trade-off is visible every run instead of buried in a default.
+int[string] ELEM_BELOW_FLOOR;
+
 // Resolve the KoLmafia settings folder (the one holding omnizero_prefs.txt) from
 // KoLmafia's own settingsFile/settingsDirectory property; empty string if neither
 // is available, in which case the flag-file channel is disabled and the property
@@ -252,6 +261,21 @@ int estimate_required_res(int dist) {
     if (est > 51) return 51;
     if (est < 4) return 4;
     return est;
+}
+
+// Measured payout law, calibrated from the 2026-12-23 live run's 43 cold-pile
+// anchors (ADR 21): near-origin piles (dist < ~210) pay a flat ~16-20 gems;
+// payout steps up around dist 420-520 (~20-40) and jumps to ~58-102 beyond
+// dist ~730. The old value proxy (estReqRes * 2) was LINEAR in distance, so it
+// overpaid the middle band by ~2x and promised "~80 gems" at pile #99 on a map
+// that paid 16-20 there. Law: flat 18 below dist 380, +1 gem per 7 dist above
+// it (reproduces the observed tiers: ~18 near, ~35 mid, ~70-98 far). Used for
+// VALUE only; estReqRes stays the resistance-requirement heuristic.
+int estimate_payout_gems(int dist) {
+    int g = 18;
+    if (dist > 380) g += (dist - 380) / 7;
+    if (g > 120) g = 120;
+    return g;
 }
 
 // Waters res bonus law, recalibrated from in-game observations (2026-12-23):
@@ -616,9 +640,11 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
 
     foreach i, n in nodes {
         if (n.category == "pile" && n.element == elem) {
-            if (n.estReqRes <= maxRes && (n.estReqRes * 2) >= minGemsPerTurn) {
+            if (n.estReqRes <= maxRes && (estimate_payout_gems(n.dist) >= minGemsPerTurn)) {
                 eligible[eligCount] = n;
                 eligCount += 1;
+            } else if (n.estReqRes <= maxRes) {
+                ELEM_BELOW_FLOOR[elem] += 1;
             }
         }
     }
@@ -911,7 +937,15 @@ void main() {
 
     boolean dryRun = to_boolean(get_knob("dryRun", "", onceOverrides));
     DRY_RUN_MODE = dryRun; // structural guarantee: claim_poi refuses visits while dry
-    int minGemsPerTurn = to_int(get_knob("minGemsPerTurn", "0", onceOverrides));
+    // Default value floor is NOT 0. The 2026-12-23 live run proved the map pays
+    // ~16-20 gems on dist < 210 piles and the old floor-0 default then spent 80+
+    // adventures on them after the far-pile supply ran out. 30 estimated gems
+    // under the measured payout law (estimate_payout_gems) ~= dist >= 464: below
+    // that a pile pays less than half of a far pile's typical payout. Override in
+    // BOTH directions: 0 mines every eligible pile (max raw gems, max wall-clock),
+    // higher cuts deeper into the tail.
+    string minGemsRaw = get_knob("minGemsPerTurn", "0", onceOverrides);
+    int minGemsPerTurn = (minGemsRaw == "") ? 30 : to_int(minGemsRaw);
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -1301,11 +1335,12 @@ void main() {
         if (!isRollover) totalTurnsPlanned += (tubTurns + farmTurns);
 
         int estElemYield = 0;
-        int topYield = (farmTurns > 0) ? (elemPiles[elem, 0].estReqRes * 2) : 0;
-        int bottomYield = (farmTurns > 0) ? (elemPiles[elem, farmTurns - 1].estReqRes * 2) : 0;
+        int topYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, 0].dist) : 0;
+        int bottomYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0;
         for (int p = 0; p < farmTurns; p++) {
-            estElemYield += (elemPiles[elem, p].estReqRes * 2);
+            estElemYield += estimate_payout_gems(elemPiles[elem, p].dist);
         }
+        int topReqRes = (farmTurns > 0) ? elemPiles[elem, 0].estReqRes : 0;
         totalEstimatedGems += estElemYield;
 
         print("-----------------------------------------");
@@ -1330,6 +1365,9 @@ void main() {
             }
         }
         print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
+        if (ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) {
+            print("  [Marginal] Floor _crimbo26Gems_minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor). Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set the floor to 0 to mine them anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
+        }
 
         int liveResNow = get_live_resistance_levels(elem);
         int tubDependentCount = 0;
@@ -1337,7 +1375,7 @@ void main() {
             if (elemPiles[elem, rp].estReqRes > liveResNow) tubDependentCount += 1;
         }
         if (tubDependentCount > 0) {
-            print("  [Reachability] Live " + cap_first(elem) + " Resistance: " + liveResNow + " | " + tubDependentCount + " of " + farmTurns + " planned piles need MORE resistance than that (tub/gear dependent). Top pile est. ~" + topYield + " gems needs ~" + (topYield / 2) + " res.", "orange");
+            print("  [Reachability] Live " + cap_first(elem) + " Resistance: " + liveResNow + " | " + tubDependentCount + " of " + farmTurns + " planned piles need MORE resistance than that (tub/gear dependent). Top pile est. ~" + topYield + " gems needs ~" + topReqRes + " res.", "orange");
         }
         if (elemTotalRes[elem] > liveResNow) {
             print("  [Reachability] Plan assumes tub soaks raise " + cap_first(elem) + " res from " + liveResNow + " up to " + elemTotalRes[elem] + ". If a soak fails to raise it, piles above your live resistance get gated (they stay unspent for future runs).", "orange");
@@ -1413,15 +1451,15 @@ void main() {
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
-            if (!buffLanded && realRes < (topYield / 2)) {
+            if (!buffLanded && realRes < topReqRes) {
                 // No granting tub landed and live resistance cannot even reach the
                 // plan's top pile: farming now would burn time on gated refuses and
                 // mine only scraps. Stop clean; leftovers roll over to later elements.
-                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + (topYield / 2) + ". Skipping this element's piles instead of farming blind; leftover adventures roll over to later elements.", "red");
+                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Skipping this element's piles instead of farming blind; leftover adventures roll over to later elements.", "red");
                 continue;
             }
             if (tubTurns > 0 && !buffLanded) {
-                print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + (topYield / 2) + " res needed) - continuing without a soak.", "orange");
+                print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + topReqRes + " res needed) - continuing without a soak.", "orange");
             }
 
             int minedCount = 0;
@@ -1453,7 +1491,7 @@ void main() {
                 } else if (status == 0) {
                     rejectedCount += 1;
                     if (rejectedCount <= 3) {
-                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + get_live_resistance_levels(elem) + " (est. value ~" + (targetPile.estReqRes * 2) + " gems).", "orange");
+                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + get_live_resistance_levels(elem) + " (est. value ~" + estimate_payout_gems(targetPile.dist) + " gems).", "orange");
                     }
                     if (!emergencyTubTried && elemTubRetryCount[elem] > 0 && my_adventures() > 1) {
                         emergencyTubTried = true;
