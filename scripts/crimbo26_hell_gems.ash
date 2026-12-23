@@ -1100,7 +1100,16 @@ void main() {
         }
     }
     if (sfRaw != "") sweepFloor = to_int(sfRaw);
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + ((sfRaw == "") ? ("follows minGemsPerTurn (scrap is never swept)") : (to_string(sweepFloor) + " (source: " + sweepFloorSource + ")")), "blue");
+    // Precomputed description (plain if/else, NOT a nested ternary inside a
+    // long print concatenation - the 2026-12-23 ship carried an unbalanced
+    // paren in exactly that shape and the script failed to COMPILE; ADR 27).
+    string sweepFloorDesc;
+    if (sfRaw == "") {
+        sweepFloorDesc = "follows minGemsPerTurn = " + minGemsPerTurn;
+    } else {
+        sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
+    }
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ".", "blue");
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -1834,7 +1843,7 @@ void main() {
         // global payout order, but blocks are ordered by their best pile,
         // so the richest element still walks first and the loss is bounded.
         string[int] blockOrder;
-        boolean[string] blockDone;
+        boolean[int] blockDone;
         int nBl = count(targetElems);
         for (int bi = 0; bi < nBl; bi++) {
             int bestI = -1;
@@ -1866,7 +1875,9 @@ void main() {
 
         if (sweepCount > 0) {
             int sweepBudget = my_adventures();
-            print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran. Sweep floor = " + ((sfRaw == "") ? ("follows minGemsPerTurn = " + minGemsPerTurn) : (to_string(sweepFloor) + " (" + sweepFloorSource + ")")) + ": the sweep walks the best " + sweepCount + " remaining pile(s) at or above it (gear-only, no tub soaks, per-element blocks so equipment changes at most once per element) until adventures run out." + ((belowFloorCount > 0) ? (" " + belowFloorCount + " below-floor pile(s) were refused by the floor.") : ""), "orange");
+            string sweepRefusedNote = "";
+            if (belowFloorCount > 0) sweepRefusedNote = " " + belowFloorCount + " below-floor pile(s) were refused by the floor.";
+            print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran. Sweep floor = " + sweepFloorDesc + ": the sweep walks the best " + sweepCount + " remaining pile(s) at or above it (gear-only, no tub soaks, per-element blocks so equipment changes at most once per element) until adventures run out." + sweepRefusedNote, "orange");
             int sweepMined = 0;
             int sweepSpent = 0;
             int sweepGated = 0;
@@ -1910,7 +1921,7 @@ void main() {
             // The sweep's entire supply sits below its floor: refuse it rather
             // than end the run with a scrap tail (ADR 22/26 - the metric is
             // gems per adventure, not raw gem total). Name the escape knob.
-            print("[Leftover Sweep] " + my_adventures() + " adventure(s) remain, but all " + belowFloorCount + " remaining candidate pile(s) pay below the sweep floor (" + ((sfRaw == "") ? ("follows minGemsPerTurn = " + minGemsPerTurn) : (to_string(sweepFloor) + ", " + sweepFloorSource + ")) - left unspent rather than mined as scrap. An unspent adventure earns 0 gems HERE but costs nothing elsewhere; to mine the scrap anyway (more raw gems, more adventures spent, lower gems-per-adventure): set crimbo26Gems_sweepFloor = 0.", "orange");
+            print("[Leftover Sweep] " + my_adventures() + " adventure(s) remain, but all " + belowFloorCount + " remaining candidate pile(s) pay below the sweep floor (" + sweepFloorDesc + ") - left unspent rather than mined as scrap. An unspent adventure earns 0 gems HERE but costs nothing elsewhere; to mine the scrap anyway (more raw gems, more adventures spent, lower gems-per-adventure): set crimbo26Gems_sweepFloor = 0.", "orange");
         }
     }
 
