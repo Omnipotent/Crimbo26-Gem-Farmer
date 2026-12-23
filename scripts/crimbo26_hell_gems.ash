@@ -168,6 +168,16 @@ int[string] RUN_ACTUAL_COUNT;
 // floor's trade-off is visible every run instead of buried in a default.
 int[string] ELEM_BELOW_FLOOR;
 
+// Per-element BELOW-FLOOR piles (estReqRes <= plan cap, payout < floor),
+// collected by get_sorted_eligible_piles alongside ELEM_BELOW_FLOOR. The
+// element loop never mines them - the floor governs the plan - but they are
+// the only supply left when adventures remain after every element ran (the
+// 2026-12-23 third run stranded 82 adventures exactly this way: cold had 0
+// above-floor piles, all 53 of its remaining piles paid below the floor).
+// The leftover sweep after the element loop walks them (ADR 25).
+LabyNode[string, int] ELEM_SCRAP;
+int[string] ELEM_SCRAP_COUNT;
+
 boolean stopRequested() {
     return get_property(STOP_FLAG_PROP) == "true";
 }
@@ -701,6 +711,11 @@ LabyNode[int] get_all_tubs_for_element(LabyNode[int] nodes, string targetElem) {
 LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int maxRes, int minGemsPerTurn) {
     LabyNode[int] eligible;
     int eligCount = 0;
+    // Below-floor piles are collected too (ELEM_SCRAP), not just counted:
+    // the leftover sweep needs the actual nodes to walk them when adventures
+    // remain after every element ran (ADR 25).
+    LabyNode[int] scrap;
+    int scrapCount = 0;
 
     foreach i, n in nodes {
         if (n.category == "pile" && n.element == elem) {
@@ -709,6 +724,8 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
                 eligCount += 1;
             } else if (n.estReqRes <= maxRes) {
                 ELEM_BELOW_FLOOR[elem] += 1;
+                scrap[scrapCount] = n;
+                scrapCount += 1;
             }
         }
     }
@@ -719,6 +736,8 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
     // while execution mines this list front-to-back, so any divergence mines
     // different piles than the plan counted.
     sort eligible by -(value.estReqRes * 10000 - value.dist);
+    ELEM_SCRAP[elem] = scrap;
+    ELEM_SCRAP_COUNT[elem] = scrapCount;
     return eligible;
 }
 
@@ -1684,11 +1703,117 @@ void main() {
             if (spentCount > 0) {
                 print("  Summary: " + spentCount + " pile(s) were already claimed today but the feed still listed them as unspent; they are now in today's visit ledger so future runs skip them automatically.", "orange");
             }
+            if (minedCount < farmTurns && my_adventures() > 0 && !STOP_REQUESTED && (spentCount + rejectedCount) > 0) {
+                // The element did NOT stop early and was NOT starved - its list
+                // simply ran dry: the feed cannot see spent state (only a visit
+                // reveals it, at 0 adventure cost), so a heavily farmed map can
+                // schedule a supply that mostly does not exist. Name it, and
+                // point the unmined allocation at the leftover sweep instead of
+                // letting it look like an execution failure (the 2026-12-23
+                // third run's hot element: 92 scheduled, 18 minable, 145 spent).
+                print("  [List Dry] Scheduled " + farmTurns + " pile(s) but mined " + minedCount + ": " + spentCount + " were already claimed today (the feed cannot see spent state - only the visit reveals it, at 0 adventure cost) and " + rejectedCount + " gated by resistance. The element's unmined allocation rolls to the leftover sweep, not to the void.", "orange");
+            }
+        }
+    }
+
+    // Leftover sweep (ADR 25): every element has had its turn; whatever
+    // adventures remain would otherwise evaporate. The 2026-12-23 third run
+    // stranded 82 of 201 exactly this way: stench forfeited 91 turns (both
+    // granting tubs spent), spooky/hot absorbed 48+43 of them, hot's list ran
+    // dry (145 of 163 scheduled piles already claimed), sleaze's tub failed,
+    // and cold had ZERO above-floor piles - all 53 of its remaining piles paid
+    // below the floor, so no later element could take the rest. The value
+    // floor governs the PLAN (it refuses scrap so gems-per-adventure stays
+    // high), but an unspent adventure earns exactly 0 gems, so the remainder
+    // walks the best piles left ANYWHERE on the map - floor ignored - until
+    // adventures run out.
+    //
+    // Gear-only by design: no tub soaks (by end of a run the granting tubs are
+    // usually spent - that is WHY elements failed), and scrap sits near origin
+    // (payout < floor implies low dist implies low estReqRes), so unbuffed
+    // gear covers it. Piles above live resistance are skipped WITHOUT a visit
+    // (they stay eligible for future runs); a pile that gates on arrival is
+    // ledger-recorded with its true requirement at 0 adventure cost. The stop
+    // channel is polled every iteration, like every other adventure loop.
+    // Live runs only - the dry run previews the static plan.
+    if (!dryRun && my_adventures() > 0) {
+        LabyNode[int] sweepCands;
+        int sweepCount = 0;
+        foreach idx, elem in targetElems {
+            // Above-floor piles the element loop never reached (budget, list
+            // exhaustion) plus the below-floor scrap. ledgerExcluded drops
+            // everything mined/spent/soaked today, including discoveries made
+            // earlier in THIS run, so no pile is visited twice.
+            for (int sp = 0; sp < elemPileCounts[elem]; sp++) {
+                LabyNode cand = elemPiles[elem, sp];
+                if (ledgerExcluded(cand.x, cand.y)) continue;
+                sweepCands[sweepCount] = cand;
+                sweepCount += 1;
+            }
+            for (int sp = 0; sp < ELEM_SCRAP_COUNT[elem]; sp++) {
+                LabyNode cand = ELEM_SCRAP[elem, sp];
+                if (ledgerExcluded(cand.x, cand.y)) continue;
+                sweepCands[sweepCount] = cand;
+                sweepCount += 1;
+            }
+        }
+        // estimate_payout_gems is monotonic in dist, so dist-descending IS
+        // payout-descending; equal-dist piles pay the same and order freely.
+        sort sweepCands by -value.dist;
+
+        if (sweepCount > 0) {
+            int sweepBudget = my_adventures();
+            print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran - the floor (minGemsPerTurn = " + minGemsPerTurn + ") governs the PLAN, but an unspent adventure earns 0 gems, so the sweep walks the best " + sweepCount + " remaining pile(s) (floor ignored, gear-only, no tub soaks) until adventures run out.", "orange");
+            int sweepMined = 0;
+            int sweepSpent = 0;
+            int sweepGated = 0;
+            int sweepSkipped = 0;
+            int sweepGems = 0;
+            string sweepLastElem = "";
+            for (int scI = 0; scI < sweepCount && my_adventures() > 0; scI++) {
+                checkStop("leftover sweep");
+                if (STOP_REQUESTED) break;
+                LabyNode cand = sweepCands[scI];
+                if (cand.element != sweepLastElem) {
+                    maximize(MAX_STRINGS[cand.element], false);
+                    sweepLastElem = cand.element;
+                }
+                if (cand.estReqRes > get_live_resistance_levels(cand.element)) {
+                    sweepSkipped += 1; // above live res - stays eligible for future runs
+                    continue;
+                }
+                int gemsBefore = item_amount(GEM_ITEM_MAP[cand.element]);
+                int sweepStatus = claim_poi(cand.actionUrl, cand.name, debugMode, cand.x, cand.y, "pile");
+                if (sweepStatus == 1) {
+                    int gained = item_amount(GEM_ITEM_MAP[cand.element]) - gemsBefore;
+                    sweepMined += 1;
+                    sweepGems += gained;
+                    print("  [Sweep " + sweepMined + "] Mined " + cand.name + " at (" + cand.x + ", " + cand.y + ") +" + gained + " gems (" + cand.element + ")");
+                } else if (sweepStatus == 2) {
+                    sweepSpent += 1;
+                } else if (sweepStatus == 0) {
+                    sweepGated += 1; // true requirement recorded in the ledger, 0 adv cost
+                }
+            }
+            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + sweepSkipped + " above live resistance (left for future runs).", "blue");
         }
     }
 
     print("=========================================", "blue");
     print("Total Turns Planned: " + totalTurnsPlanned + " / " + advBudget + " | Total Estimated Gems: ~" + totalEstimatedGems, "blue");
+    if (!dryRun) {
+        // Utilization line: the plan is a ceiling, not a target - what matters
+        // to the user is how much of the budget actually left the pocket after
+        // every reallocation path (rollover, sweep) had run.
+        int leftoverAdvs = my_adventures();
+        int spentAdvs = advBudget - leftoverAdvs;
+        if (spentAdvs < 0) spentAdvs = 0;
+        if (leftoverAdvs > 0) {
+            print("Adventures Spent: " + spentAdvs + " / " + advBudget + " | Leftover: " + leftoverAdvs + " (no sweep candidates left - the map is mined out for what your resistance and the floor allow)", "orange");
+        } else {
+            print("Adventures Spent: " + spentAdvs + " / " + advBudget + " - fully utilized.", "green");
+        }
+    }
 
     if (!dryRun) {
         int[string] endGems = snapshot_gem_inventory();
