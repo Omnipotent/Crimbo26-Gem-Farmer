@@ -183,6 +183,45 @@ void checkStop(string where) {
     }
 }
 
+// One-line health check for the five Waters effects, printed at run start.
+// have_effect() and numeric_modifier($effect[...]) are the only two sources this
+// script has for "is a tub buff active right now", and they disagreed with
+// reality in the 2026-12-23 dry run: every element printed "waters uptime now: 0"
+// while cold/spooky/sleaze waters were up, yet the optimizer totals came in 21
+// above the unbuffed line on exactly the buffed elements (so KoLmafia's own
+// machinery saw the effects). Effect turns tick per adventure and a dry run
+// spends none, so the effect state cannot change mid-run - one of the two
+// sources is blind. This line prints both per effect so the next run names
+// which one, instead of guessing a replacement API.
+void print_waters_health() {
+    string[int] effNames;
+    effNames[0] = "Waters of Cocytus";
+    effNames[1] = "Waters of Pyriphlegethon";
+    effNames[2] = "Waters of Lethe";
+    effNames[3] = "Waters of Styx";
+    effNames[4] = "Waters of Acheron";
+    effect[int] effs;
+    effs[0] = $effect[Waters of Cocytus];
+    effs[1] = $effect[Waters of Pyriphlegethon];
+    effs[2] = $effect[Waters of Lethe];
+    effs[3] = $effect[Waters of Styx];
+    effs[4] = $effect[Waters of Acheron];
+    string[int] resMods;
+    resMods[0] = "Stench Resistance";
+    resMods[1] = "Hot Resistance";
+    resMods[2] = "Cold Resistance";
+    resMods[3] = "Spooky Resistance";
+    resMods[4] = "Sleaze Resistance";
+    string line = "[Waters health] have_effect turns / sum of the effect's resistance modifiers: ";
+    for (int w = 0; w < 5; w++) {
+        int turns = have_effect(effs[w]);
+        int modSum = 0;
+        for (int r = 0; r < 5; r++) modSum += to_int(numeric_modifier(effs[w], resMods[r]));
+        line += substring(effNames[w], 10) + "=" + turns + "t/" + modSum + "  ";
+    }
+    print(line, "blue");
+}
+
 // ============================================================================
 // Daily visit ledger
 //
@@ -982,6 +1021,7 @@ void main() {
         print("[Stop] Cleared a stale " + STOP_FLAG_PROP + " = 'true' left by a previous run - a fresh run must not start pre-aborted.", "orange");
     }
     print("Stop channel (checked between every adventure): set _crimbo26Gems_stop = true from the KoLmafia CLI while this run is in flight (the script runs on its own thread, so the CLI stays usable mid-run).", "blue");
+    print_waters_health();
 
     string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
     string[int] parsedElems;
