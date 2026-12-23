@@ -194,9 +194,19 @@ int estimate_required_res(int dist) {
     return est;
 }
 
+// Waters res bonus law, recalibrated from in-game observations (2026-12-23):
+//   dist 49-64 -> +6  (three origin-adjacent tubs soaked by the old
+//                      nearest-first build: Lethe/Cocytus/Styx all +6)
+//   dist 1161  -> +21 (Xerothermic Heatstroke Ziggurat at (568,-593):
+//                      Waters of Acheron gave +21 spooky / +21 cold)
+// Two-point linear fit: ~15 res gained per 1112 dist (~1 per 74), anchored at
+// +6 near the origin. Every landed soak logs its true per-element delta
+// ([Tub OK] line), so later runs can refine this law with real anchors
+// instead of a guess.
 int estimate_tub_bonus(int dist) {
-    int bonus = 5 + (dist / 50);
-    if (bonus > 25) return 25;
+    int bonus = 6 + ((dist - 49) / 74);
+    if (bonus < 6) bonus = 6;
+    if (bonus > 25) bonus = 25;
     return bonus;
 }
 
