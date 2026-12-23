@@ -365,22 +365,35 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
 
     if (debugMode) {
         print("[DEBUG] Fetched " + pagesFetched + " update batch(es) | Total POI tuples=" + rawRoomCount + " | Feed spent keys: spent=" + count(spentTiles) + " spentshared=" + count(sharedSpentTiles));
-        // Self-verifying cross-check: recompute the tile index of every location the
-        // visit ledger recorded as spent/mined/soaked and test membership in spentshared.
-        // A high hit rate confirms spentshared is the per-character spent list (and safe
-        // to use as a scan filter); ~0 confirms it is something else.
-        string led = get_property(LEDGER_PROP);
-        matcher ledM = create_matcher(";(-?[0-9]+),(-?[0-9]+):(spent|mined|soaked);", led);
-        int ledChecked = 0;
-        int ledHits = 0;
-        while (find(ledM)) {
-            int lx = to_int(group(ledM, 1));
-            int ly = to_int(group(ledM, 2));
-            int lIdx = (ly + C) * N + (lx + C);
-            ledChecked += 1;
-            if (sharedSpentTiles contains lIdx) ledHits += 1;
-        }
+    }
+
+    // Self-verifying cross-check (ALWAYS runs, not just in debug): recompute the
+    // tile index of every location the visit ledger recorded as spent/mined/soaked
+    // and test membership in the feed's spentshared list. 10+ samples with 70%+
+    // hits means spentshared tracks this character's spent tiles for today, so
+    // merge it into spentTiles and let the scan skip those POIs at the source
+    // instead of walking into them one by one.
+    string led = get_property(LEDGER_PROP);
+    matcher ledM = create_matcher(";(-?[0-9]+),(-?[0-9]+):(spent|mined|soaked);", led);
+    int ledChecked = 0;
+    int ledHits = 0;
+    while (find(ledM)) {
+        int lx = to_int(group(ledM, 1));
+        int ly = to_int(group(ledM, 2));
+        int lIdx = (ly + C) * N + (lx + C);
+        ledChecked += 1;
+        if (sharedSpentTiles contains lIdx) ledHits += 1;
+    }
+    if (debugMode) {
         print("[DEBUG] spentshared cross-check vs ledger (spent/mined/soaked): " + ledHits + "/" + ledChecked + " matched.");
+    }
+    if (ledChecked >= 10 && ledHits * 10 >= ledChecked * 7) {
+        int merged = 0;
+        foreach shIdx, shVal in sharedSpentTiles {
+            spentTiles[shIdx] = true;
+            merged += 1;
+        }
+        print("[Scan] spentshared VERIFIED (" + ledHits + "/" + ledChecked + " ledger-confirmed locations appear in the feed list) - merged " + merged + " feed-spent tile(s) into the scan filter; already-claimed POIs will be skipped without a visit.");
     }
 
     string[int] latestRoomByTile;
@@ -661,6 +674,20 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
 }
 
 void main() {
+    // KoLmafia echoes every set_property as "Preference X changed from A to B"
+    // (Preferences.setObject, gated by logPreferenceChange). The visit ledger
+    // grows to hundreds of entries within a run and is written on every POI
+    // visit, so those echoes would flood the CLI. KoLmafia ships a
+    // purpose-built escape hatch: names listed in logPreferenceChangeFilter
+    // are never echoed. Append ours idempotently, preserving existing entries.
+    string logFilter = get_property("logPreferenceChangeFilter");
+    if (!contains_text(logFilter, LEDGER_PROP)) {
+        if (logFilter != "") logFilter = logFilter + ",";
+        logFilter = logFilter + LEDGER_PROP;
+        set_property("logPreferenceChangeFilter", logFilter);
+        print("Note: added " + LEDGER_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing every ledger write to the CLI.");
+    }
+
     int advBudget = my_adventures();
     int propAdv = to_int(get_property("crimbo26Gems_adventures"));
     if (propAdv > 0 && propAdv < advBudget) {
