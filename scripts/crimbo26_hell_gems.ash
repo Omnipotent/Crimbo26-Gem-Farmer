@@ -907,9 +907,13 @@ void main() {
         elemTotalRes[elem] = maxPossibleRes;
 
         // Full retry pool for tub soaks: EVERY tub that grants this element's
-        // resistance (not just one per type / capped at two), nearest first. The
-        // soak loops probe this list until a soak actually lands, so a single
-        // spent tub can no longer end the buff hunt.
+        // resistance (not just one per type / capped at two), FARTHEST first.
+        // The plan chain prices bonuses at the farthest tub of each granting
+        // type, and if the waters res bonus scales with tub distance (unverified
+        // - observed +6 at dist 49-64), farthest tubs are the best coverage, so
+        // execution must probe in the same order the plan priced. A spent or
+        // failed tub still falls through to the next candidate, so one dead tub
+        // can never end the buff hunt.
         LabyNode[int] retryTubs;
         int retryCount = 0;
         foreach ri, rn in nodes {
@@ -918,7 +922,7 @@ void main() {
                 retryCount += 1;
             }
         }
-        if (retryCount > 0) sort retryTubs by value.dist;
+        if (retryCount > 0) sort retryTubs by -value.dist;
         elemTubRetry[elem] = retryTubs;
         elemTubRetryCount[elem] = retryCount;
 
@@ -1249,23 +1253,37 @@ void main() {
                     if (my_adventures() <= 1) break;
                     LabyNode soakTub = elemTubRetry[elem, rc];
                     if (tubsSoakedThisRun contains soakTub.name) continue;
-                    if (active_turns_for_tub_type(soakTub.element) >= 10) continue; // this tub type already buffed
+                    if (active_turns_for_tub_type(soakTub.element) >= farmTurns + tubTurns) continue; // uptime already covers the whole plan; a short-uptime type stays refreshable as planned
                     probes += 1;
-                    print("  [Tub Probe " + probes + "] " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ") grants " + TUB_GRANTS[soakTub.element] + " - soaking for " + elem + "...", "blue");
+                    print("  [Tub Probe " + probes + "] " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ") dist " + soakTub.dist + " grants " + TUB_GRANTS[soakTub.element] + " - soaking for " + elem + "...", "blue");
                     int advBeforeProbe = my_adventures();
+                    // Snapshot res for BOTH granted elements so the landed soak
+                    // can report its true per-element bonus: the distance-scaling
+                    // law of waters bonuses is still unverified (observed +6 at
+                    // dist 49-64), so every soak measures it in-game.
+                    int[string] preResByGrant;
+                    matcher grantM = create_matcher("([^,]+)", TUB_GRANTS[soakTub.element]);
+                    while (find(grantM)) {
+                        string gElem = trim_str(group(1));
+                        preResByGrant[gElem] = get_live_resistance_levels(gElem);
+                    }
                     int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
                     int probeCost = advBeforeProbe - my_adventures();
                     tubsSoakedThisRun[soakTub.name] = true;
                     if (soakStatus == 2) {
                         soaksSpentCount += 1;
-                        print("  [Tub Spent] " + soakTub.name + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate.", "orange");
+                        print("  [Tub Spent] " + soakTub.name + " at dist " + soakTub.dist + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate.", "orange");
                         continue;
                     }
                     soaksTriedCount += 1;
                     int resNow = get_live_resistance_levels(elem);
                     int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
                     if (soakStatus == 1 || resNow > resBaseline || soakEffectTurns > 0) {
-                        print("  [Tub OK] " + soakTub.name + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + cap_first(elem) + " res " + resBaseline + " -> " + resNow + " (waters turns: " + soakEffectTurns + ").", "blue");
+                        string grantDeltas = "";
+                        foreach gElem, gPre in preResByGrant {
+                            grantDeltas += cap_first(gElem) + " " + gPre + " -> " + get_live_resistance_levels(gElem) + "; ";
+                        }
+                        print("  [Tub OK] " + soakTub.name + " at dist " + soakTub.dist + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + grantDeltas + "(waters turns: " + soakEffectTurns + ").", "blue");
                         slotLanded = true;
                         break;
                     }
