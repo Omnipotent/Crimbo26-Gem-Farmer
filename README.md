@@ -23,8 +23,8 @@ An automated **KoLmafia ASH script** that maximizes your daily **Hell gem** haul
 
 During Crimbo 2026, Kingdom of Loathing players explore **The Endless Hell Labyrinth** — a vast dungeon whose rooms you unlock by exploring and digging. Two kinds of Points of Interest (POIs) matter for profit:
 
-- **Gem Piles** demand a specific elemental resistance (between 4 and 51 levels) and reward **2× that requirement** in Hell gems — up to 102 gems for a single adventure. Every pile is single-use: one visit per coordinate, forever.
-- **Tubs** grant a 100-turn "river" buff that boosts **two** resistances at once, letting you reach piles your gear alone cannot.
+- **Gem Piles** demand a specific elemental resistance (between 4 and 51 levels) and reward **2× that requirement** in Hell gems — up to 102 gems for a single adventure. Every pile is single-use: revisiting one says "You've already done this."
+- **Tubs** grant a 100-turn "river" buff that boosts **two** resistances at once, letting you reach piles your gear alone cannot. Each tub can be soaked once per day ("Why not! (1 Adventure)"; a used tub says "You don't want to hop in there again.").
 
 `crimbo26_hell_gems.ash` automates the entire daily loop. It fetches every discovered room directly from the game's JSON update feed (no HTML scraping), ranks all unspent gem piles by payout, simulates tub-buff uptime and gear maximization, equips your best elemental resistance gear, spends your adventures starting from the furthest — most profitable — piles, and reports exactly what it earned. A verified production run spent 186 adventures and yielded **+13,266 Hell gems** with zero manual intervention (KoLmafia r29535).
 
@@ -116,6 +116,7 @@ Abridged example of a live run (names and numbers illustrative):
 === Crimbo 2026: Endless Hell Labyrinth Gem Planner ===
 Adventures: 300 | Elements: hot,stench | Maximize Yield: true | Double-Dip Tubs: true | Dry Run: false
 Scanned 143 unspent Gem Piles & Tubs.
+Visit ledger: 12 location(s) already visited today (auto-clears at rollover).
 -----------------------------------------
 Element: HOT | Turns: 152 (150 distinct piles out of 152 eligible)
   Unbuffed Gear/Passive Res Levels: 24 -> Effective Cap (w/ Tubs): 51
@@ -174,6 +175,7 @@ set crimbo26Gems_dryRun = true
    - Paginates `crimbo26.php?action=updates&since=<seq>` via HTTP GET to collect every unlocked room tuple (`[tileIdx, state, extra, protoId, "Title", ...]`), plus the `spent` and `acchidden` tile arrays.
    - Converts `tileIdx` into signed map coordinates (`x = (tileIdx % N) - C`, `y = (tileIdx / N) - C`) and Manhattan distance (`|x| + |y|`).
    - Filters strictly for unspent, unhidden Gem Piles (`kind == "trial"`) and Tubs (`kind == "hottub"`).
+   - Excludes every location recorded in the **daily visit ledger** (`_crimbo26GemsLedger`, deleted automatically at rollover): piles/tubs already mined, spent, or soaked today are skipped instead of re-walked into, and piles refused earlier keep their TRUE `(requires N ...)` requirement instead of the distance estimate.
 
 2. **True Unbuffed Resistance Calculation (`get_unbuffed_gear_resistance`)**:
    - Measures baseline passive/skill resistance levels (`numeric_modifier("<Element> Resistance")`) **excluding** any currently active temporary Crimbo river buffs (*Waters of Cocytus*, *Pyriphlegethon*, *Lethe*, *Styx*, *Acheron*).
@@ -216,7 +218,7 @@ set crimbo26Gems_dryRun = true
 
 > **How often should I run it?**
 >
-> Whenever you have adventures to burn. Piles are single-use per coordinate and tub buffs expire after 100 turns, so the planner recomputes everything from scratch on every run.
+> As often as you like — even repeatedly on the same day. Every POI the script visits is recorded in a daily ledger (`_crimbo26GemsLedger`, cleared automatically at rollover), so later runs skip everything already mined, spent, or soaked today instead of re-walking into it. You can safely abort a run mid-way; the ledger keeps whatever was already visited. Tub buffs still expire after 100 turns, so the planner recomputes everything from scratch on every run.
 
 > **Does it spend my meat or touch my inventory beyond gems?**
 >
