@@ -177,6 +177,19 @@ int TUB_PROBE_CAP = 25;
 int[string] RUN_ACTUAL_GEMS;
 int[string] RUN_ACTUAL_COUNT;
 
+// [ResGap] telemetry (ADR 28): resistance-binding gates/skips and the share
+// whose est gap is <= +3 - the exact band Astral Shell (+1 all) and Elemental
+// Sausesphere (+2 all) cover at zero adventure cost. Fresh per invocation
+// like RUN_ACTUAL_GEMS. MP-only casting stays OUT of the script until this
+// data shows the gaps are worth real MP.
+int RUN_RES_GATE_TOTAL = 0;
+int RUN_RES_GATE_WITHIN3 = 0;
+int RUN_RES_GATE_GEMS_WITHIN3 = 0;
+int RUN_SWEEP_SKIP_TOTAL = 0;
+int RUN_SWEEP_SKIP_GEMS = 0;
+int RUN_SWEEP_SKIP_WITHIN3 = 0;
+int RUN_SWEEP_SKIP_GEMS_WITHIN3 = 0;
+
 // Per-element count of eligible piles REFUSED by the value floor
 // (_crimbo26Gems_minGemsPerTurn), printed as the [Marginal] line so the
 // floor's trade-off is visible every run instead of buried in a default.
@@ -1715,8 +1728,28 @@ void main() {
                     spentCount += 1;
                 } else if (status == 0) {
                     rejectedCount += 1;
+                    // [ResGap] telemetry (ADR 28): count EVERY gate (not just
+                    // the first 3 that print) and flag the ones whose est gap
+                    // sits inside the +3 that Astral Shell (+1) and Elemental
+                    // Sausesphere (+2) cover at zero adventure cost.
+                    RUN_RES_GATE_TOTAL += 1;
+                    int liveAtGate = get_live_resistance_levels(elem);
+                    int estGap = targetPile.estReqRes - liveAtGate;
+                    int gateGems = estimate_payout_gems(targetPile.dist);
+                    if (estGap > 0 && estGap <= 3) {
+                        RUN_RES_GATE_WITHIN3 += 1;
+                        RUN_RES_GATE_GEMS_WITHIN3 += gateGems;
+                    }
                     if (rejectedCount <= 3) {
-                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + get_live_resistance_levels(elem) + " (est. value ~" + estimate_payout_gems(targetPile.dist) + " gems).", "orange");
+                        string gapNote;
+                        if (estGap > 0 && estGap <= 3) {
+                            gapNote = "est gap +" + estGap + " - inside +3 (Astral Shell + Elemental Sausesphere)";
+                        } else if (estGap > 3) {
+                            gapNote = "est gap +" + estGap + " - beyond +3 skill reach";
+                        } else {
+                            gapNote = "est said reachable (" + targetPile.estReqRes + ") - true-req scatter";
+                        }
+                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + liveAtGate + " (est. value ~" + gateGems + " gems; " + gapNote + ").", "orange");
                     }
                     if (!emergencyTubTried && elemTubRetryCount[elem] > 0 && my_adventures() > 1) {
                         emergencyTubTried = true;
@@ -1887,7 +1920,6 @@ void main() {
             int sweepMined = 0;
             int sweepSpent = 0;
             int sweepGated = 0;
-            int sweepSkipped = 0;
             int sweepGems = 0;
             int sweepGearSets = 0;
             string sweepLastElem = "";
@@ -1905,8 +1937,19 @@ void main() {
                     sweepLastElem = cand.element;
                     sweepGearSets += 1;
                 }
-                if (cand.estReqRes > get_live_resistance_levels(cand.element)) {
-                    sweepSkipped += 1; // above live res - stays eligible for future runs
+                int sLive = get_live_resistance_levels(cand.element);
+                if (cand.estReqRes > sLive) {
+                    // [ResGap] telemetry (ADR 28): skips above live resistance
+                    // cost 0 adventures but leave est value on the table; flag
+                    // the ones inside the +3 skill-buff band.
+                    RUN_SWEEP_SKIP_TOTAL += 1; // above live res - stays eligible for future runs
+                    int sGap = cand.estReqRes - sLive;
+                    int sGems = estimate_payout_gems(cand.dist);
+                    RUN_SWEEP_SKIP_GEMS += sGems;
+                    if (sGap <= 3) {
+                        RUN_SWEEP_SKIP_WITHIN3 += 1;
+                        RUN_SWEEP_SKIP_GEMS_WITHIN3 += sGems;
+                    }
                     continue;
                 }
                 int gemsBefore = item_amount(GEM_ITEM_MAP[cand.element]);
@@ -1922,7 +1965,15 @@ void main() {
                     sweepGated += 1; // true requirement recorded in the ledger, 0 adv cost
                 }
             }
-            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s) across " + sweepGearSets + " gear set(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + sweepSkipped + " above live resistance (left for future runs).", "blue");
+            string sweepSkipNote = "";
+            if (RUN_SWEEP_SKIP_TOTAL > 0) {
+                sweepSkipNote = " (" + RUN_SWEEP_SKIP_GEMS + " est gems left on the table";
+                if (RUN_SWEEP_SKIP_WITHIN3 > 0) {
+                    sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of Astral Shell + Elemental Sausesphere reach (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " gems)";
+                }
+                sweepSkipNote += ")";
+            }
+            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s) across " + sweepGearSets + " gear set(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + RUN_SWEEP_SKIP_TOTAL + " above live resistance (left for future runs)" + sweepSkipNote + ".", "blue");
         } else if (belowFloorCount > 0) {
             // The sweep's entire supply sits below its floor: refuse it rather
             // than end the run with a scrap tail (ADR 22/26 - the metric is
@@ -1944,6 +1995,28 @@ void main() {
             print("Adventures Spent: " + spentAdvs + " / " + advBudget + " | Leftover: " + leftoverAdvs + " (nothing left to mine at your floors - the map is mined out, or the remaining piles pay below minGemsPerTurn/sweepFloor and the sweep refused them; see the [Leftover Sweep] lines)", "orange");
         } else {
             print("Adventures Spent: " + spentAdvs + " / " + advBudget + " - fully utilized.", "green");
+        }
+    }
+
+    if (!dryRun) {
+        // [ResGap] go/no-go line (ADR 28): how much value sat behind a
+        // resistance gap <= +3 - the band Astral Shell (+1) and Elemental
+        // Sausesphere (+2) cover at zero adventure cost. A meaningful
+        // within-+3 share is the evidence needed before adding gap-filling
+        // casts behind a knob; until then the script does not cast.
+        int resGapAll = RUN_RES_GATE_TOTAL + RUN_SWEEP_SKIP_TOTAL;
+        int resGapWithin3 = RUN_RES_GATE_WITHIN3 + RUN_SWEEP_SKIP_WITHIN3;
+        int resGapGems3 = RUN_RES_GATE_GEMS_WITHIN3 + RUN_SWEEP_SKIP_GEMS_WITHIN3;
+        string resGapLine;
+        if (resGapAll == 0) {
+            resGapLine = "[ResGap] No resistance-binding gates or skips this run - live resistance never capped the walk, so skill res buffs (Astral Shell +1, Elemental Sausesphere +2) would have added nothing.";
+        } else {
+            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Sausesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting stays out of the script until this share proves worth the MP.";
+        }
+        if (resGapWithin3 > 0) {
+            print(resGapLine, "orange");
+        } else {
+            print(resGapLine, "blue");
         }
     }
 
