@@ -264,14 +264,13 @@ For manual filtering inside the Endless Hell Labyrinth Accessible Mode filter bo
 
 ## Stopping A Run Mid-Flight
 
-The script polls two stop channels at EVERY loop iteration that can spend an adventure (mining loop, tub-soak probes, emergency-refresh probes, element loop):
+The script polls its stop channel at EVERY loop iteration that can spend an adventure (mining loop, tub-soak probes, emergency-refresh probes, element loop):
 
-- `set _crimbo26Gems_stop = true` — daily property.
-- Create a file named `crimbo26_stop.flag` in the KoLmafia settings folder (the folder holding `omnizero_prefs.txt`). The run header prints the exact resolved path on its "Stop channels" line.
+- `set _crimbo26Gems_stop = true` — a daily property. KoLmafia runs scripts on their own thread (the UI and relay keep updating during a run), so the CLI stays usable mid-run: type the set command while a run is in flight and the next adventure checkpoint halts it.
 
-On detection the script prints one orange `[Stop]` line and halts between adventures. The visit ledger already holds every mined/spent/soaked location, so a re-run resumes exactly where the stop landed. Both channels are cleared at the start of every run (property reset, flag file deleted), so a stop request aimed at a previous run can never pre-abort a fresh one.
+On detection the script prints one orange `[Stop]` line and halts between adventures. The visit ledger already holds every mined/spent/soaked location, so a re-run resumes exactly where the stop landed. The property is cleared at the start of every run, so a stop request aimed at a previous run can never pre-abort a fresh one.
 
-Why self-polled channels: the script never calls `adventure()` — it spins on `visit_url` + `run_choice` in raw for-loops — and the KoLmafia CLI input box is busy while a script runs. In the 2026-12-23 live run, KoLmafia-side stop attempts did not halt the run, so the stop is now checked inside the script's own loops, where it is guaranteed to land between adventures.
+Why self-polled channels: the script never calls `adventure()` — it spins on `visit_url` + `run_choice` in raw for-loops — so KoLmafia-side stop affordances have no checkpoint to land on between its iterations; in the 2026-12-23 live run the run kept mining after a stop attempt. The property is checked inside the script's own loops, where it is guaranteed to land between adventures. Note: KoLmafia r29556 has no file I/O functions (`file_exists`/`delete_file` are undefined there), so there is no flag-file channel — property only.
 
 ## What Each Mined Line Reports (Yield Telemetry)
 

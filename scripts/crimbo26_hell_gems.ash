@@ -34,10 +34,12 @@ script "crimbo26_hell_gems.ash";
 //                                          adventure (see STOP_REQUESTED below).
 //                                          Cleared at the start of every run so
 //                                          a stale value can never abort a fresh
-//                                          one. A flag file works too (see below):
-//                                          the CLI input box is busy while a
-//                                          script runs, so a property you cannot
-//                                          type mid-run is not a stop channel.
+//                                          one. Set it mid-run from the KoLmafia
+//                                          CLI: the script runs on its own thread,
+//                                          so the CLI stays usable while a run is
+//                                          in flight. (r29556 has no file I/O
+//                                          functions, so there is no flag-file
+//                                          channel.)
 //
 // PERSISTENT (stable strategy preferences; a legacy plain name is migrated once):
 //   set crimbo26Gems_maximizeYield = true   (DEFAULT: true -> picks highest-gem piles across all elements; false -> splits turns evenly)
@@ -131,16 +133,18 @@ boolean DRY_RUN_MODE = false;
 
 // Mid-run stop state. KoLmafia's own stop affordances do not reach this script's
 // loops: it never calls adventure() (it spins on visit_url + run_choice in raw
-// for-loops), and the CLI input box is busy while a script runs, so neither a
-// typed command nor a GUI stop is guaranteed to land between adventures. The
-// script therefore polls its own stop channels at every loop iteration that can
+// for-loops), so a stop request has no KoLmafia-side checkpoint to land on. The
+// script therefore polls its own stop channel at every loop iteration that can
 // spend an adventure (element loop, soak-probe loop, emergency-probe loop,
 // mining loop):
-//   set _crimbo26Gems_stop = true                     (daily property)
-//   create crimbo26_stop.flag in the KoLmafia settings folder (the folder that
-//   holds omnizero_prefs.txt) - a file on disk is writable mid-run without CLI.
-// Both are cleared/consumed at the start of every run, so neither can abort a
-// fresh run that began after the stop request was meant for a previous one.
+//   set _crimbo26Gems_stop = true
+// KoLmafia runs scripts on their own thread (the UI and relay keep updating
+// during a run), so the CLI stays usable mid-run and the property can be set
+// while a run is in flight. r29556 has NO file I/O functions - file_exists and
+// delete_file are undefined there, same class of gotcha as the one-arg group() -
+// so there is no flag-file channel; the property is the channel. It is cleared
+// at the start of every run, so a stop request meant for a previous run cannot
+// abort a fresh one.
 boolean STOP_REQUESTED = false;
 string STOP_FLAG_PROP = "_crimbo26Gems_stop";
 
@@ -164,24 +168,8 @@ int[string] RUN_ACTUAL_COUNT;
 // floor's trade-off is visible every run instead of buried in a default.
 int[string] ELEM_BELOW_FLOOR;
 
-// Resolve the KoLmafia settings folder (the one holding omnizero_prefs.txt) from
-// KoLmafia's own settingsFile/settingsDirectory property; empty string if neither
-// is available, in which case the flag-file channel is disabled and the property
-// channel remains.
-string stopFlagPath() {
-    string sf = get_property("settingsFile");
-    if (sf == "") sf = get_property("settingsDirectory");
-    if (sf == "") return "";
-    matcher dirM = create_matcher("^(.*[\\\\/])[^\\\\/]*$", sf);
-    if (!find(dirM)) return "";
-    return group(dirM, 1) + "crimbo26_stop.flag";
-}
-
 boolean stopRequested() {
-    if (get_property(STOP_FLAG_PROP) == "true") return true;
-    string flagPath = stopFlagPath();
-    if (flagPath != "" && file_exists(flagPath)) return true;
-    return false;
+    return get_property(STOP_FLAG_PROP) == "true";
 }
 
 // Flip STOP_REQUESTED once and print a single orange line naming the channel and
@@ -191,7 +179,7 @@ void checkStop(string where) {
     if (STOP_REQUESTED) return;
     if (stopRequested()) {
         STOP_REQUESTED = true;
-        print("[Stop] Stop requested at " + where + " (property _crimbo26Gems_stop = 'true', or crimbo26_stop.flag in the KoLmafia settings folder). Halting between adventures; the visit ledger keeps every mined/spent/soaked location, so a re-run resumes exactly here.", "orange");
+        print("[Stop] Stop requested at " + where + " (property _crimbo26Gems_stop = 'true', set from the KoLmafia CLI while this run is in flight). Halting between adventures; the visit ledger keeps every mined/spent/soaked location, so a re-run resumes exactly here.", "orange");
     }
 }
 
@@ -993,12 +981,7 @@ void main() {
         set_property(STOP_FLAG_PROP, "");
         print("[Stop] Cleared a stale " + STOP_FLAG_PROP + " = 'true' left by a previous run - a fresh run must not start pre-aborted.", "orange");
     }
-    string stopFlagAtStart = stopFlagPath();
-    if (stopFlagAtStart != "" && file_exists(stopFlagAtStart)) {
-        delete_file(stopFlagAtStart);
-        print("[Stop] Removed a stale stop flag file left by a previous run (" + stopFlagAtStart + ").", "orange");
-    }
-    print("Stop channels (checked between every adventure): set _crimbo26Gems_stop = true, or create a file named crimbo26_stop.flag in " + ((stopFlagAtStart != "") ? stopFlagAtStart : "(KoLmafia settings folder unknown - property channel only)"), "blue");
+    print("Stop channel (checked between every adventure): set _crimbo26Gems_stop = true from the KoLmafia CLI while this run is in flight (the script runs on its own thread, so the CLI stays usable mid-run).", "blue");
 
     string[int] rawList = split_string(to_lower_case(targetElemsRaw), ",");
     string[int] parsedElems;
