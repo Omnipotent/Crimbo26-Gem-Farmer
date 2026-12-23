@@ -224,6 +224,12 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
                     rawRoomCount += 1;
                 }
             }
+
+            if (debugMode) {
+                int dumpEnd = roomsKeyPos + 600;
+                if (dumpEnd > length(updJson)) dumpEnd = length(updJson);
+                print("[DEBUG] Raw rooms chunk (first 600 chars): " + substring(updJson, roomsKeyPos, dumpEnd));
+            }
         }
 
         hasMore = contains_text(updJson, "\"more\":true");
@@ -388,6 +394,13 @@ int claim_poi(string url, string label, boolean debugMode) {
             matcher reqM = create_matcher("\\(requires ([0-9]+ [^)]+)\\)", resp);
             string reqTxt = (find(reqM) && group_count(reqM) >= 1) ? group(reqM, 1) : "more resistance";
             print("  [InsufficientRes] " + label + " requires " + reqTxt + ".", "orange");
+            int disPos = index_of(to_lower_case(resp), "pick them up");
+            if (disPos >= 0) {
+                int ctxStart = (disPos > 150) ? disPos - 150 : 0;
+                int ctxEnd = ctxStart + 400;
+                if (ctxEnd > length(resp)) ctxEnd = length(resp);
+                print("  [DEBUG] Gated button context: " + substring(resp, ctxStart, ctxEnd));
+            }
         }
         return 0;
     }
@@ -676,20 +689,53 @@ void main() {
         }
         print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
 
+        int liveResNow = get_live_resistance_levels(elem);
+        int tubDependentCount = 0;
+        for (int rp = 0; rp < farmTurns; rp++) {
+            if (elemPiles[elem, rp].estReqRes > liveResNow) tubDependentCount += 1;
+        }
+        if (tubDependentCount > 0) {
+            print("  [Reachability] Live " + cap_first(elem) + " Resistance: " + liveResNow + " | " + tubDependentCount + " of " + farmTurns + " planned piles need MORE resistance than that (tub/gear dependent). Top pile est. ~" + topYield + " gems needs ~" + (topYield / 2) + " res.", "orange");
+        }
+        if (elemTotalRes[elem] > liveResNow) {
+            print("  [Reachability] Plan assumes tub soaks raise " + cap_first(elem) + " res from " + liveResNow + " up to " + elemTotalRes[elem] + ". If a soak fails to raise it, piles above your live resistance get gated (they stay unspent for future runs).", "orange");
+        }
+
         if (!dryRun) {
             maximize(MAX_STRINGS[elem], false);
+
+            boolean[string] tubsSoakedThisRun;
+            int resBaseline = get_live_resistance_levels(elem);
+            print("  [Live] " + cap_first(elem) + " Resistance before tub soaks: " + resBaseline + " (plan assumes up to " + elemTotalRes[elem] + ")", "blue");
 
             for (int sIdx = 0; sIdx < tubTurns; sIdx++) {
                 if (my_adventures() <= 0) break;
                 LabyNode soakTub = elemSoakList[elem, sIdx];
+                if (tubsSoakedThisRun contains soakTub.name) {
+                    print("  [Tub Skip] " + soakTub.name + " already soaked this run - skipping re-soak.", "orange");
+                    continue;
+                }
                 print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
-                claim_poi(soakTub.actionUrl, soakTub.name, debugMode);
+                int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode);
+                tubsSoakedThisRun[soakTub.name] = true;
+                if (soakStatus != 1) {
+                    print("  [Tub Fail] Soaking " + soakTub.name + " returned status " + soakStatus + " - the tub may be spent or the visit failed.", "red");
+                }
+                int resNow = get_live_resistance_levels(elem);
+                int soakDelta = resNow - resBaseline;
+                string soakDeltaTxt = "+" + soakDelta;
+                if (soakDelta < 0) soakDeltaTxt = "" + soakDelta;
+                print("  [Live] " + cap_first(elem) + " Resistance after soak: " + resNow + " (" + soakDeltaTxt + " total so far)", "blue");
             }
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
+            if (tubTurns > 0 && realRes <= resBaseline) {
+                print("  [WARNING] Tub soaks did NOT raise " + cap_first(elem) + " Resistance (" + resBaseline + " -> " + realRes + "). Piles requiring more than " + realRes + " will be gated. Verify in-game which resistances each tub actually grants (see TUB_GRANTS mapping at top of script).", "red");
+            }
 
             int minedCount = 0;
+            int rejectedCount = 0;
             boolean emergencyTubTried = false;
 
             for (int pIdx = 0; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
@@ -702,13 +748,22 @@ void main() {
                     minedCount += 1;
                     print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
                 } else if (status == 0) {
+                    rejectedCount += 1;
+                    if (rejectedCount <= 3) {
+                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + get_live_resistance_levels(elem) + " (est. value ~" + (targetPile.estReqRes * 2) + " gems).", "orange");
+                    }
                     if (!emergencyTubTried && elemMatchingTubCount[elem] > 0 && my_adventures() > 1) {
                         emergencyTubTried = true;
                         for (int t = 0; t < elemMatchingTubCount[elem]; t++) {
                             LabyNode refreshTub = elemMatchingTubs[elem, t];
+                            if (tubsSoakedThisRun contains refreshTub.name) continue;
                             if (active_turns_for_tub_type(refreshTub.element) < 10 && my_adventures() > 1) {
                                 print("  [Need More Res] Soaking in " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ")...", "orange");
-                                claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode);
+                                int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode);
+                                tubsSoakedThisRun[refreshTub.name] = true;
+                                if (soakStatus != 1) {
+                                    print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + ".", "red");
+                                }
                             }
                         }
                         print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub soak: " + get_live_resistance_levels(elem), "blue");
@@ -721,6 +776,10 @@ void main() {
                         print("  [Skip] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") requires more resistance than current (" + get_live_resistance_levels(elem) + ").", "orange");
                     }
                 }
+            }
+
+            if (rejectedCount > 0) {
+                print("  Summary: skipped " + rejectedCount + " pile(s) gated by " + cap_first(elem) + " resistance (live: " + get_live_resistance_levels(elem) + "). Gated piles are NOT spent - they remain available for future runs once your resistance is high enough.", "orange");
             }
         }
     }
