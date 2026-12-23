@@ -1452,7 +1452,6 @@ void main() {
         if (tubTurns >= turnsForThisElem) tubTurns = 0;
         int farmTurns = turnsForThisElem - tubTurns;
         if (farmTurns > elemPileCounts[elem]) farmTurns = elemPileCounts[elem];
-        if (!isRollover) totalTurnsPlanned += (tubTurns + farmTurns);
 
         int estElemYield = 0;
         int topYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, 0].dist) : 0;
@@ -1474,7 +1473,13 @@ void main() {
         if (elemTubSummary[elem] != "") {
             print("  Tub Uptime Plan: " + elemTubSummary[elem]);
         }
-        print("  [Buff Window] " + cap_first(elem) + ": " + turnsForThisElem + " turn(s) planned | waters uptime now: " + elemExistingUptime[elem] + " turn(s) + " + elemPlannedTubSoaks[elem] + " planned soak(s); coverage ~" + elemWindowRaw[elem] + " turn(s) (soaks reset their own type - they do not stack).", "blue");
+        int liveUptimeNow = 0;
+        for (int uk2 = 0; uk2 < count(TUB_TYPES); uk2++) {
+            string uKey2 = TUB_TYPES[uk2];
+            int up2 = active_turns_for_tub_type(uKey2);
+            if (contains_text(TUB_GRANTS[uKey2], elem) && up2 > liveUptimeNow) liveUptimeNow = up2;
+        }
+        print("  [Buff Window] " + cap_first(elem) + ": " + turnsForThisElem + " turn(s) planned | waters uptime now (live): " + liveUptimeNow + " turn(s) + " + elemPlannedTubSoaks[elem] + " planned soak(s); coverage ~" + elemWindowRaw[elem] + " turn(s) (soaks reset their own type - they do not stack).", "blue");
         if (elemBuffWindowTrim[elem] != "") {
             print(elemBuffWindowTrim[elem], "orange");
         }
@@ -1571,40 +1576,44 @@ void main() {
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
+            int mineStart = 0;
             if (!buffLanded && realRes < topReqRes) {
                 // No granting tub landed and live resistance cannot reach the
-                // plan's top pile. Farming the FULL planned list would burn
-                // visits on gated refuses; forfeiting the element entirely (the
-                // old behavior) strands its whole allocation - the 2026-12-23
-                // run forfeited stench and hot and ended with 201 adventures
-                // unspent. Middle path: mine only the value-sorted prefix whose
-                // estReqRes live res covers. A gate inside that prefix (estReqRes
-                // scatter) costs zero adventures, so the risk is free; everything
-                // above live res rolls over to later elements.
+                // plan's top pile. The value-sorted list runs HARDEST FIRST
+                // (estReqRes descending), so the piles live res can actually
+                // mine are the TAIL, not a prefix - the old prefix scan read
+                // the wrong end, found zero covered piles on every element and
+                // forfeited the whole run (2026-12-23 second attempt: 0 gems
+                // on every element, including sleaze at live 47 with 11 piles
+                // whose ledger trueGate was 51). Covered piles are the suffix
+                // where estReqRes <= live res; gates inside the tail cost zero
+                // adventures (estReqRes scatter), so the risk is free.
                 int resCoveredTurns = 0;
                 for (int cp = 0; cp < elemPileCounts[elem]; cp++) {
-                    if (elemPiles[elem, cp].estReqRes <= realRes) resCoveredTurns = cp + 1;
-                    else break;
+                    if (elemPiles[elem, cp].estReqRes <= realRes) resCoveredTurns += 1;
                 }
                 if (resCoveredTurns <= 0) {
                     print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " and no scheduled pile is inside it - skipping this element instead of farming blind; leftover adventures roll over to later elements.", "red");
                     continue;
                 }
                 int coveredYield = 0;
-                for (int cy = 0; cy < resCoveredTurns; cy++) coveredYield += estimate_payout_gems(elemPiles[elem, cy].dist);
-                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Farming only the " + resCoveredTurns + " pile(s) live res covers (~" + coveredYield + " gems est.); the rest of the allocation rolls over to later elements.", "red");
+                for (int cy = elemPileCounts[elem] - resCoveredTurns; cy < elemPileCounts[elem]; cy++) coveredYield += estimate_payout_gems(elemPiles[elem, cy].dist);
+                mineStart = elemPileCounts[elem] - resCoveredTurns;
                 farmTurns = (resCoveredTurns < farmTurns) ? resCoveredTurns : farmTurns;
+                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Mining only the " + resCoveredTurns + " tail pile(s) live res covers (~" + coveredYield + " gems est.), hardest-first inside that tail; the rest of the allocation rolls over to later elements.", "red");
             }
             if (tubTurns > 0 && !buffLanded) {
                 print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + topReqRes + " res needed) - continuing without a soak.", "orange");
             }
 
-            int minedCount = 0;
+            if (!isRollover) totalTurnsPlanned += (tubTurns + farmTurns);
+
+        int minedCount = 0;
             int rejectedCount = 0;
             int spentCount = 0;
             boolean emergencyTubTried = false;
 
-            for (int pIdx = 0; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
+            for (int pIdx = mineStart; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
                 if (my_adventures() <= 0) break;
                 checkStop("mining " + cap_first(elem) + " piles");
                 if (STOP_REQUESTED) break;
