@@ -245,6 +245,12 @@ int pane_waters_turns(string riverLower) {
 // 0t/12/0t with no buff up; Pyriphlegethon read 81t/42/81t active, 42 = the
 // true hot+21/spooky+21 grant), so it is a calibration column, not an
 // uptime column - have_effect and charpane are the uptime authorities.
+// 2026-12-23 fifth load (0 adventures): Cocytus read 0t/48/0t where the
+// fourth run read 0t/12/0t, so the middle column is NOT a fixed constant
+// across runs (cause unidentified; 48 fits the other rivers' 42/42/44
+// family). Pyriphlegethon still read its true 42 while inactive, and
+// have_effect/charpane agreed on all five (Lethe 13t, Acheron 15t active)
+// - which is exactly why the middle column stays calibration-only.
 void print_waters_health() {
     string[int] effNames;
     effNames[0] = "Waters of Cocytus";
