@@ -13,6 +13,15 @@ script "crimbo26_hell_gems.ash";
 //   set crimbo26Gems_minGemsPerTurn = 0
 //   set crimbo26Gems_doubleDipTubs = true
 //   set crimbo26Gems_debug = false
+//
+// Daily visit ledger: every POI this script visits is recorded in the
+// "_crimbo26GemsLedger" property, which KoLmafia deletes automatically at daily
+// rollover (underscore-prefixed properties are dailies - Preferences.resetDailies).
+// Locations recorded as mined/spent/soaked are skipped for the rest of the day,
+// so repeated runs (including ones you abort mid-way) never re-walk into places
+// that are already done. Gated locations stay eligible, but their TRUE
+// resistance requirement is remembered and used instead of the distance
+// heuristic in later runs.
 // ============================================================================
 
 record LabyNode {
@@ -60,6 +69,61 @@ TUB_GRANTS["stench"] = "hot,spooky";
 TUB_GRANTS["cold"]   = "stench,sleaze";
 TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
+
+// ============================================================================
+// Daily visit ledger
+//
+// Persisted in "_crimbo26GemsLedger". Underscore-prefixed properties are
+// KoLmafia dailies (Preferences.isDaily: name.startsWith("_")) and are deleted
+// at rollover (Preferences.resetDailies), so this is a per-day log with no
+// date key needed. Entry format:  ;x,y:status;
+//   mined        pile successfully claimed today
+//   spent        pile already claimed / tub already used today
+//   soaked       tub successfully soaked today
+//   gated:<req>  visit refused for insufficient resistance; <req> is the TRUE
+//                requirement parsed from the page (empty if unparsable)
+// mined/spent/soaked => the location is excluded from planning for the rest
+// of the day. gated => the location stays in planning, but its true recorded
+// requirement replaces the distance heuristic for estReqRes.
+// ============================================================================
+string LEDGER_PROP = "_crimbo26GemsLedger";
+
+boolean ledgerExcluded(int x, int y) {
+    string led = get_property(LEDGER_PROP);
+    string probe = ";" + x + "," + y + ":";
+    if (contains_text(led, probe + "mined;")) return true;
+    if (contains_text(led, probe + "spent;")) return true;
+    if (contains_text(led, probe + "soaked;")) return true;
+    return false;
+}
+
+string ledgerGateReq(int x, int y) {
+    string led = get_property(LEDGER_PROP);
+    string probe = ";" + x + "," + y + ":gated:";
+    if (!contains_text(led, probe)) return "";
+    int pos = index_of(led, probe);
+    int start = pos + length(probe);
+    int end = index_of(led, ";", start);
+    if (end < 0) end = length(led);
+    return substring(led, start, end);
+}
+
+void ledgerRecord(int x, int y, string status, string extra) {
+    string led = get_property(LEDGER_PROP);
+    string entry = ";" + x + "," + y + ":" + status;
+    if (extra != "") entry += ":" + extra;
+    entry += ";";
+    if (contains_text(led, entry)) return; // identical outcome already logged today
+    set_property(LEDGER_PROP, led + entry);
+}
+
+int ledgerCount() {
+    string led = get_property(LEDGER_PROP);
+    int semis = 0;
+    matcher m = create_matcher(";", led);
+    while (find(m)) semis += 1;
+    return semis / 2;
+}
 
 int abs_val(int n) {
     return (n < 0) ? -n : n;
@@ -134,6 +198,7 @@ int get_live_resistance_levels(string elem) {
 LabyNode[int] scan_labyrinth(boolean debugMode) {
     LabyNode[int] nodes;
     int nodeCount = 0;
+    int ledgerSkipped = 0;
 
     string page = visit_url("crimbo26.php", false);
     if (!contains_text(page, "loadLive") && !contains_text(page, "Endless Hell Labyrinth")) {
@@ -291,6 +356,11 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
         int y = (tileIdx / N) - C;
         int dist = abs_val(x) + abs_val(y);
 
+        if (ledgerExcluded(x, y)) {
+            ledgerSkipped += 1;
+            continue;
+        }
+
         LabyNode n;
         n.actionUrl = "crimbo26.php?action=poi&pos=" + x + "," + y + "&page=1";
         n.category = (kind == "trial") ? "pile" : "tub";
@@ -299,11 +369,20 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
         n.x = x;
         n.y = y;
         n.dist = dist;
-        n.estReqRes = estimate_required_res(dist);
+
+        // Prefer the TRUE requirement recorded in today's ledger (parsed from an
+        // earlier "(requires N ...)" refusal) over the distance heuristic.
+        int trueGate = to_int(ledgerGateReq(x, y));
+        if (trueGate > 51) trueGate = 51;
+        n.estReqRes = (trueGate > 0) ? trueGate : estimate_required_res(dist);
         n.name = title;
 
         nodes[nodeCount] = n;
         nodeCount += 1;
+    }
+
+    if (ledgerSkipped > 0) {
+        print("[Scan] Skipped " + ledgerSkipped + " location(s) already visited today (visit ledger).");
     }
 
     return nodes;
@@ -385,12 +464,15 @@ int[string] snapshot_gem_inventory() {
 }
 
 // Execute a single POI visit (tub or gem pile).
+// x, y and category feed the daily visit ledger (see LEDGER_PROP above).
 // Returns:
-//   1 = succeeded (spent 1 turn & claimed POI)
-//   0 = button disabled due to insufficient resistance
-//   2 = already claimed ("You've already done this") - spent, do not retry
-//  -1 = other / unknown
-int claim_poi(string url, string label, boolean debugMode) {
+//   1 = succeeded (spent 1 turn & claimed POI) - recorded as mined/soaked
+//   0 = button disabled due to insufficient resistance - the TRUE requirement
+//       parsed from "(requires N ...)" is recorded as gated:<req>
+//   2 = already done for today ("You've already done this" on piles,
+//       "You don't want to hop in there again" on tubs) - recorded as spent
+//  -1 = other / unknown (deliberately NOT recorded in the ledger)
+int claim_poi(string url, string label, boolean debugMode, int x, int y, string category) {
     int advBefore = my_adventures();
 
     if (handling_choice()) {
@@ -403,18 +485,26 @@ int claim_poi(string url, string label, boolean debugMode) {
         run_choice(1);
     }
 
-    if (contains_text(resp, "You've already done this")) {
+    if (contains_text(resp, "You've already done this") || contains_text(resp, "You don't want to hop in there again")) {
+        ledgerRecord(x, y, "spent", "");
         if (debugMode) {
-            print("  [Spent] " + label + " has already been claimed - the page says \"You've already done this.\"", "orange");
+            print("  [Spent] " + label + " is already done for today (pile: \"You've already done this.\" / tub: \"You don't want to hop in there again.\") - recorded in the visit ledger, not retrying.", "orange");
         }
         return 2;
     }
 
     if ((contains_text(resp, "disable") && contains_text(resp, "Pick them Up")) || contains_text(resp, "(requires ")) {
+        matcher reqM = create_matcher("\\(requires ([0-9]+ [^)]+)\\)", resp);
+        int gateReq = 0;
+        string reqTxt = "";
+        if (find(reqM) && group_count(reqM) >= 1) {
+            reqTxt = group(reqM, 1);
+            string[int] reqParts = split_string(reqTxt, " ");
+            if (count(reqParts) > 0 && is_integer(reqParts[0])) gateReq = to_int(reqParts[0]);
+        }
+        ledgerRecord(x, y, "gated", (gateReq > 0) ? to_string(gateReq) : "");
         if (debugMode) {
-            matcher reqM = create_matcher("\\(requires ([0-9]+ [^)]+)\\)", resp);
-            string reqTxt = (find(reqM) && group_count(reqM) >= 1) ? group(reqM, 1) : "more resistance";
-            print("  [InsufficientRes] " + label + " requires " + reqTxt + ".", "orange");
+            print("  [InsufficientRes] " + label + " requires " + ((reqTxt != "") ? reqTxt : "more resistance") + ".", "orange");
             int disPos = index_of(to_lower_case(resp), "pick them up");
             if (disPos >= 0) {
                 int ctxStart = (disPos > 150) ? disPos - 150 : 0;
@@ -427,6 +517,7 @@ int claim_poi(string url, string label, boolean debugMode) {
     }
 
     if (my_adventures() < advBefore) {
+        ledgerRecord(x, y, (category == "tub") ? "soaked" : "mined", "");
         return 1;
     }
 
@@ -468,6 +559,7 @@ int claim_poi(string url, string label, boolean debugMode) {
         if (postBody != "") {
             visit_url(formAction + "?" + postBody, true);
             int postStatus = (my_adventures() < advBefore) ? 1 : -1;
+            if (postStatus == 1) ledgerRecord(x, y, (category == "tub") ? "soaked" : "mined", "");
             if (postStatus == -1 && debugMode) {
                 int formDumpEnd = formEnd + 7;
                 if (formDumpEnd > length(resp)) formDumpEnd = length(resp);
@@ -551,6 +643,7 @@ void main() {
 
     LabyNode[int] nodes = scan_labyrinth(debugMode);
     print("Scanned " + count(nodes) + " unspent Gem Piles & Tubs.");
+    print("Visit ledger: " + ledgerCount() + " location(s) already visited today (auto-clears at rollover).");
     if (count(nodes) == 0) {
         print("No unspent Gem Piles or Tubs found.", "red");
         return;
@@ -775,7 +868,7 @@ void main() {
                     continue;
                 }
                 print("  [Tub " + (sIdx + 1) + "/" + tubTurns + "] Soaking in " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ")...", "blue");
-                int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode);
+                int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
                 tubsSoakedThisRun[soakTub.name] = true;
                 int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
                 if (soakStatus == 2) {
@@ -810,7 +903,7 @@ void main() {
                 if (my_adventures() <= 0) break;
 
                 LabyNode targetPile = elemPiles[elem, pIdx];
-                int status = claim_poi(targetPile.actionUrl, targetPile.name, debugMode);
+                int status = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
 
                 if (status == 1) {
                     minedCount += 1;
@@ -829,7 +922,7 @@ void main() {
                             if (tubsSoakedThisRun contains refreshTub.name) continue;
                             if (active_turns_for_tub_type(refreshTub.element) < 10 && my_adventures() > 1) {
                                 print("  [Need More Res] Soaking in " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ")...", "orange");
-                                int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode);
+                                int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
                                 tubsSoakedThisRun[refreshTub.name] = true;
                                 if (soakStatus != 1) {
                                     print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + ".", "red");
@@ -837,7 +930,7 @@ void main() {
                             }
                         }
                         print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub soak: " + get_live_resistance_levels(elem), "blue");
-                        int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode);
+                        int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
                         if (retryStatus == 1) {
                             minedCount += 1;
                             print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
@@ -852,7 +945,7 @@ void main() {
                 print("  Summary: skipped " + rejectedCount + " pile(s) gated by " + cap_first(elem) + " resistance (live: " + get_live_resistance_levels(elem) + "). Gated piles are NOT spent - they remain available for future runs once your resistance is high enough.", "orange");
             }
             if (spentCount > 0) {
-                print("  Summary: " + spentCount + " pile(s) turned out to be already claimed, but the scan listed them as unspent - the updates feed spent-marker is not being detected. Run with crimbo26Gems_debug = true to dump the feed JSON keys.", "orange");
+                print("  Summary: " + spentCount + " pile(s) were already claimed today but the feed still listed them as unspent; they are now in today's visit ledger so future runs skip them automatically.", "orange");
             }
         }
     }
