@@ -96,19 +96,17 @@ removes the managed clone **and** the scripts it copied into your KoLmafia folde
 Run the script from the KoLmafia CLI:
 
 ```text
-call crimbo26_hell_gems.ash
+crimbo26_hell_gems
 ```
 
 It runs with **no popup prompts** by design — every option is a KoLmafia preference instead (daily knobs auto-clear at rollover; stable strategy preferences persist; see [Configuration](#configuration)). A quick way to sanity-check a fresh install:
 
 ```text
 set _crimbo26Gems_dryRun = true
-call crimbo26_hell_gems.ash
+crimbo26_hell_gems
 ```
 
-> **Note:** dry run is property-only. `call crimbo26_hell_gems.ash dry` does **not** enable it — `main()` takes zero parameters by design (a parameterized `main` would make KoLmafia pop an input dialog on every plain run), so trailing call arguments are silently ignored. Run with no arguments and set/reset the property instead.
-
-> **Invocation form:** `call crimbo26_hell_gems.ash` and the bare name `crimbo26_hell_gems` are equivalent — KoLmafia falls back to a script call for any input that is not a CLI command, and the `.ash` extension is optional (`.js`, `.cli`, `.txt` are tried too). Docs use the explicit `call` form because it is unambiguous.
+> **Note:** dry run is property-only. Typing `crimbo26_hell_gems dry` does **not** enable it — `main()` takes zero parameters by design (a parameterized `main` would make KoLmafia pop an input dialog on every plain run), so trailing arguments are silently ignored. Run with no arguments and set/reset the property instead (or use the one-shot `crimbo26Gems_once` override).
 
 A dry run prints the full plan — gear simulation, tub soak scheduling, pile selection, and projected yields — without visiting a single Point of Interest.
 
@@ -175,7 +173,7 @@ Example — per-run overrides without touching the daily knobs:
 
 ```text
 set crimbo26Gems_once = dryRun=true,adventures=50
-call crimbo26_hell_gems.ash
+crimbo26_hell_gems
 ```
 
 ---
@@ -200,7 +198,7 @@ call crimbo26_hell_gems.ash
      - **Cold Tub** $\rightarrow$ *Waters of Lethe* (**Stench + Sleaze**)
      - **Spooky Tub** $\rightarrow$ *Waters of Styx* (**Sleaze + Cold**)
      - **Hot Tub** $\rightarrow$ *Waters of Acheron* (**Cold + Spooky**)
-   - **Soak retries**: the soak loop probes **every** tub granting the element (nearest first, capped at 10 probes per slot) until a soak actually lands; a spent tub is recorded in the daily ledger and the next candidate is tried. If no granting tub can land and live resistance cannot reach the plan's top pile, the element prints a red `[Tub FAILURE]` line and is skipped instead of farming blind - leftover adventures roll over to later elements. The same retry pool serves the on-gate emergency refresh.
+   - **Soak retries**: the soak loop probes **every** tub granting the element (nearest first, capped at 25 probes per slot) until a soak actually lands; a spent tub is recorded in the daily ledger and the next candidate is tried. If no granting tub can land and live resistance cannot reach the plan's top pile, the element prints a red `[Tub FAILURE]` line and is skipped instead of farming blind - leftover adventures roll over to later elements. The same retry pool serves the on-gate emergency refresh.
    - Chains elements (`hot -> stench -> cold -> spooky -> sleaze`) so shared tub buffs carry across consecutive elements, then re-sorts them by allocated turns (descending; ties keep the chain) so the element the planner valued most executes first and cannot be starved by rollover elements running earlier.
    - Simulates the 100-turn countdown across all planned turns and skips soaking whenever unbuffed gear+passive levels already reach the **51** resistance cap.
 
@@ -224,7 +222,7 @@ call crimbo26_hell_gems.ash
 
 > **Can I set options for just one run?**
 >
-> Yes — `set crimbo26Gems_once = dryRun=true,adventures=50` then `call crimbo26_hell_gems.ash`. The script consumes and clears the property, so the next run is unaffected. Call arguments (`call crimbo26_hell_gems.ash (dryRun=true)`) do **not** work: `main()` takes zero parameters, so KoLmafia silently drops them.
+> Yes — `set crimbo26Gems_once = dryRun=true,adventures=50` then `crimbo26_hell_gems`. The script consumes and clears the property, so the next run is unaffected. Trailing arguments (`crimbo26_hell_gems (dryRun=true)`) do **not** work: `main()` takes zero parameters, so KoLmafia silently drops them.
 
 > **Why did it skip a pile that "requires more resistance"?**
 >

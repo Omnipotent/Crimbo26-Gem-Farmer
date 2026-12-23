@@ -3,7 +3,7 @@ script "crimbo26_hell_gems.ash";
 // CRIMBO 2026: ENDLESS HELL LABYRINTH GEM & TUB PLANNER (FINAL OPTIMIZED)
 //
 // Run with NO popup prompt:
-//   call crimbo26_hell_gems.ash
+//   crimbo26_hell_gems
 //
 // Optional parameters via KoLmafia properties (set once in CLI):
 //
@@ -12,7 +12,7 @@ script "crimbo26_hell_gems.ash";
 //   set _crimbo26Gems_adventures = 0        (0 = use all available adventures)
 //   set _crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
 //   set _crimbo26Gems_minGemsPerTurn = 0    (value floor for today's map)
-//   set _crimbo26Gems_dryRun = false        NOTE: 'call crimbo26_hell_gems.ash dry' does NOT enable
+//   set _crimbo26Gems_dryRun = false        NOTE: 'crimbo26_hell_gems dry' does NOT enable
 //                                          dry run - trailing call arguments are silently ignored
 //                                          because main() takes zero parameters (ADR Decision 4: a
 //                                          parameterized main would pop KoLmafia's input dialog on
@@ -25,7 +25,7 @@ script "crimbo26_hell_gems.ash";
 //
 // PER-RUN (one-shot, consumed and cleared by the script - cannot leak):
 //   set crimbo26Gems_once = dryRun=true,adventures=50
-//   call crimbo26_hell_gems.ash
+//   crimbo26_hell_gems
 // main() takes zero parameters, so call arguments cannot carry settings;
 // crimbo26Gems_once is the per-run channel for any of the daily knobs.
 //
@@ -86,9 +86,11 @@ TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
 
 // Max tub probes per soak slot / emergency refresh before declaring failure.
-// Each spent probe costs 1 adventure, so the cap bounds waste while still
-// trying every nearby granting tub before giving up on a buff.
-int TUB_PROBE_CAP = 10;
+// A dead probe costs 1 adventure (time is free); a live one lands and pays for
+// itself across the element's remaining piles. The cap is only a waste bound
+// for pathological maps where every granting tub is spent - on normal maps the
+// granting pool is small, so this effectively means "try every tub".
+int TUB_PROBE_CAP = 25;
 
 // ============================================================================
 // Daily visit ledger
