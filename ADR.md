@@ -51,6 +51,10 @@ If another agent or developer needs to maintain, extend, or rebuild scripts for 
 
 ---
 
+### Decision 8: Execute Elements in Planned-Value Order (Allocation Descending), Not Buff-Carryover Order
+- **Problem**: Greedy allocation ranked spooky first (its farthest piles estimate ~90 gems each) and gave it the entire budget, but execution followed `optimize_element_order` (hot -> stench -> cold -> spooky -> sleaze). Hot, stench, and cold ran as *rollover* elements and burned all 119 adventures first (their far clusters were already spent today, so stench ground 22-32-gem mid piles while spooky's 70-102-gem far piles sat untouched). Spooky then executed last, found zero adventures, and printed a full hollow plan (118 piles + tub soak + reachability) that earned nothing, including a bogus `[Tub Note]` blaming spent tubs when in fact no soak was attempted because adventures ran out.
+- **Decision**: After allocation, `targetElems` is re-sorted by `allocatedTurns` descending (ties keep the `optimize_element_order` buff-carryover chain) so the element the planner valued most executes first; planned tub soaks are simulated in the same order. An element that reaches execution with zero adventures despite a positive allocation (possible when an earlier element's emergency tub soaks overran the budget) prints a single orange `[ELEMENT] Starved:` line instead of a hollow plan, and the `[Tub Note]` wording now distinguishes spent tubs from tubs already soaked earlier in the run.
+
 ## Current State & Future Extension Ideas
 - **Current State**: `crimbo26_hell_gems.ash` is complete, verified on full multi-hundred-turn runs (e.g., 186 adventures $\rightarrow$ +13,266 Hell gems), and requires zero manual intervention once configured.
 - **Potential Future Extensions**:

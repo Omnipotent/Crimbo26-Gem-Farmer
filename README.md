@@ -190,14 +190,14 @@ set crimbo26Gems_dryRun = true
      - **Cold Tub** $\rightarrow$ *Waters of Lethe* (**Stench + Sleaze**)
      - **Spooky Tub** $\rightarrow$ *Waters of Styx* (**Sleaze + Cold**)
      - **Hot Tub** $\rightarrow$ *Waters of Acheron* (**Cold + Spooky**)
-   - Orders elements (`hot -> stench -> cold -> spooky -> sleaze`) so shared tub buffs carry across consecutive elements.
+   - Chains elements (`hot -> stench -> cold -> spooky -> sleaze`) so shared tub buffs carry across consecutive elements, then re-sorts them by allocated turns (descending; ties keep the chain) so the element the planner valued most executes first and cannot be starved by rollover elements running earlier.
    - Simulates the 100-turn countdown across all planned turns and skips soaking whenever unbuffed gear+passive levels already reach the **51** resistance cap.
 
 4. **Multi-Pile Execution & Fallback (`claim_poi`)**:
    - Sorts all eligible unspent piles for each element from furthest (highest gem payout, up to 102 gems/turn) to closest (1 turn per distinct coordinate).
    - Visits `crimbo26.php?action=poi&pos=X,Y&page=1` via HTTP GET.
    - If KoL renders a disabled `"Pick them Up (1) (requires X resistance)"` button (`status == 0`), the script automatically triggers an emergency tub soak (if available) or steps down cleanly to piles within the character's current resistance level without wasting turns.
-   - **Turn rollover**: turns are allocated statically by estimated marginal yield, but if an element exhausts its eligible list while adventures remain (common on heavily farmed maps), the leftover budget rolls over to the next elements instead of being discarded. Rollover elements print a `[Rollover]` plan line, get no planned tub soak, and still record every outcome in the daily ledger.
+   - **Turn rollover**: turns are allocated statically by estimated marginal yield, but if an element exhausts its eligible list while adventures remain (common on heavily farmed maps), the leftover budget rolls over to the next elements instead of being discarded. Rollover elements print a `[Rollover]` plan line, get no planned tub soak, and still record every outcome in the daily ledger. An element that reaches execution with zero adventures despite a positive allocation prints a single `Starved` line instead of a hollow plan.
 
 ---
 

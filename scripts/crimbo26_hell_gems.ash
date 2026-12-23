@@ -846,6 +846,30 @@ void main() {
         }
     }
 
+    // Execute in planned-value order: a lopsided greedy allocation (one element
+    // taking the whole budget) would otherwise run LAST under optimize_element_order,
+    // letting earlier rollover elements burn every adventure before its static plan
+    // ever gets a turn. Ties keep the optimize_element_order buff-carryover chain.
+    int nElems = count(targetElems);
+    string[int] execOrder;
+    boolean[int] ordTaken;
+    for (int ordIdx = 0; ordIdx < nElems; ordIdx++) {
+        int ordBest = -1;
+        int ordBestAlloc = -1;
+        for (int ordT = 0; ordT < nElems; ordT++) {
+            if (ordTaken[ordT]) continue;
+            int allocHere = allocatedTurns[targetElems[ordT]];
+            if (allocHere > ordBestAlloc) {
+                ordBestAlloc = allocHere;
+                ordBest = ordT;
+            }
+        }
+        if (ordBest < 0) break;
+        ordTaken[ordBest] = true;
+        execOrder[ordIdx] = targetElems[ordBest];
+    }
+    if (count(execOrder) == nElems) targetElems = execOrder;
+
     int[string] simTubTurnsLeft;
     simTubTurnsLeft["sleaze"] = active_turns_for_tub_type("sleaze");
     simTubTurnsLeft["stench"] = active_turns_for_tub_type("stench");
@@ -903,6 +927,15 @@ void main() {
 
     foreach idx, elem in targetElems {
         int turnsForThisElem = allocatedTurns[elem];
+
+        // Starved: the plan gave this element turns, but earlier elements (or their
+        // emergency tub soaks) spent every adventure first. One line, no hollow plan.
+        if (!dryRun && my_adventures() <= 0 && allocatedTurns[elem] > 0) {
+            print("-----------------------------------------");
+            print("[" + to_upper_case(elem) + "] Starved: the plan allocated " + allocatedTurns[elem] + " turn(s) here, but earlier elements spent all " + advBudget + " adventures first - nothing left to farm.", "orange");
+            continue;
+        }
+
         boolean isRollover = false;
         if (turnsForThisElem <= 0) {
             // Rollover: an earlier element can exhaust its eligible list (spent or
@@ -1007,7 +1040,10 @@ void main() {
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
             if (tubTurns > 0 && realRes <= resBaseline && soaksTriedCount == 0) {
-                print("  [Tub Note] " + soaksSpentCount + " of " + tubTurns + " planned tub(s) for " + elem + " were already used today (spent) - no soak was actually attempted, so resistance stayed at " + realRes + " (not a TUB_GRANTS problem). The ledger now remembers this; a later run will plan a different tub.", "orange");
+                string why = (soaksSpentCount > 0)
+                    ? soaksSpentCount + " of " + tubTurns + " planned tub(s) were already used today (spent)"
+                    : "every planned tub was already soaked earlier in this run";
+                print("  [Tub Note] " + why + " - no soak was actually attempted, so resistance stayed at " + realRes + " (not a TUB_GRANTS problem).", "orange");
             } else if (tubTurns > 0 && realRes <= resBaseline) {
                 print("  [WARNING] Tub soaks did NOT raise " + cap_first(elem) + " Resistance (" + resBaseline + " -> " + realRes + "). Piles requiring more than " + realRes + " will be gated. Verify in-game which resistances each tub actually grants (see TUB_GRANTS mapping at top of script).", "red");
             }
