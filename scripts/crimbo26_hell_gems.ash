@@ -183,16 +183,39 @@ void checkStop(string where) {
     }
 }
 
-// One-line health check for the five Waters effects, printed at run start.
-// have_effect() and numeric_modifier($effect[...]) are the only two sources this
-// script has for "is a tub buff active right now", and they disagreed with
-// reality in the 2026-12-23 dry run: every element printed "waters uptime now: 0"
-// while cold/spooky/sleaze waters were up, yet the optimizer totals came in 21
-// above the unbuffed line on exactly the buffed elements (so KoLmafia's own
-// machinery saw the effects). Effect turns tick per adventure and a dry run
-// spends none, so the effect state cannot change mid-run - one of the two
-// sources is blind. This line prints both per effect so the next run names
-// which one, instead of guessing a replacement API.
+// The character pane is the SECOND source for "is a Waters buff up right now".
+// The 2026-12-23 live run proved have_effect()/numeric_modifier($effect[...])
+// can read 0 for a buff the pane and KoLmafia's own modifier machinery clearly
+// show: spooky read "Live 51" (gear 30 + active +21) at element start, the
+// window sim read "uptime now: 0", the plan scheduled 99 spooky turns, the
+// buff expired mid-mining (~30 adventures in), live res fell to 30 and every
+// pile above 30 gated. Effect turns tick per adventure and cannot change
+// mid-plan, so a blind read at plan time is a blind read at window time.
+// charpane.php is a free visit (no adventure) and its effect list is what the
+// player sees, so it backs up the have_effect read wherever they disagree.
+int[string] PANE_WATERS_TURNS;
+boolean PANE_WATERS_LOADED = false;
+
+void load_pane_waters() {
+    if (PANE_WATERS_LOADED) return;
+    PANE_WATERS_LOADED = true;
+    string pane = visit_url("charpane.php", false);
+    matcher m = create_matcher("Waters of (\\w+) \\((\\d+)\\)", pane);
+    while (find(m)) {
+        PANE_WATERS_TURNS[to_lower_case(group(m, 1))] = to_int(group(m, 2));
+    }
+}
+
+int pane_waters_turns(string riverLower) {
+    load_pane_waters();
+    if (PANE_WATERS_TURNS contains riverLower) return PANE_WATERS_TURNS[riverLower];
+    return 0;
+}
+
+// One-line health check for the five Waters effects, printed at run start:
+// have_effect turns / resistance-mod sum / charpane turns, per effect. When
+// the three disagree, this line names which source is blind instead of the
+// next run discovering it through gated piles.
 void print_waters_health() {
     string[int] effNames;
     effNames[0] = "Waters of Cocytus";
@@ -212,12 +235,13 @@ void print_waters_health() {
     resMods[2] = "Cold Resistance";
     resMods[3] = "Spooky Resistance";
     resMods[4] = "Sleaze Resistance";
-    string line = "[Waters health] have_effect turns / sum of the effect's resistance modifiers: ";
+    string line = "[Waters health] have_effect t / resistance-mod sum / charpane t: ";
     for (int w = 0; w < 5; w++) {
         int turns = have_effect(effs[w]);
         int modSum = 0;
         for (int r = 0; r < 5; r++) modSum += to_int(numeric_modifier(effs[w], resMods[r]));
-        line += substring(effNames[w], 10) + "=" + turns + "t/" + modSum + "  ";
+        int paneTurns = pane_waters_turns(to_lower_case(substring(effNames[w], 10)));
+        line += substring(effNames[w], 10) + "=" + turns + "t/" + modSum + "/" + paneTurns + "t  ";
     }
     print(line, "blue");
 }
@@ -339,12 +363,17 @@ string detect_element(string lowerText) {
 }
 
 int active_turns_for_tub_type(string tubElem) {
-    if (tubElem == "sleaze") return have_effect($effect[Waters of Cocytus]);
-    if (tubElem == "stench") return have_effect($effect[Waters of Pyriphlegethon]);
-    if (tubElem == "cold")   return have_effect($effect[Waters of Lethe]);
-    if (tubElem == "spooky") return have_effect($effect[Waters of Styx]);
-    if (tubElem == "hot")    return have_effect($effect[Waters of Acheron]);
-    return 0;
+    int turns = 0;
+    string river = "";
+    if (tubElem == "sleaze") { turns = have_effect($effect[Waters of Cocytus]); river = "cocytus"; }
+    else if (tubElem == "stench") { turns = have_effect($effect[Waters of Pyriphlegethon]); river = "pyriphlegethon"; }
+    else if (tubElem == "cold") { turns = have_effect($effect[Waters of Lethe]); river = "lethe"; }
+    else if (tubElem == "spooky") { turns = have_effect($effect[Waters of Styx]); river = "styx"; }
+    else if (tubElem == "hot") { turns = have_effect($effect[Waters of Acheron]); river = "acheron"; }
+    // have_effect read 0 for an active buff in the 2026-12-23 live run; the
+    // charpane is the tiebreaker whenever the two disagree.
+    if (turns == 0 && river != "") turns = pane_waters_turns(river);
+    return turns;
 }
 
 // Compute TRUE unbuffed gear+passive elemental resistance LEVELS (EXCLUDING temporary Crimbo tub buffs!)
