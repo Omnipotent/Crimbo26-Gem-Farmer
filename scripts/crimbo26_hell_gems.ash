@@ -86,10 +86,12 @@ TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
 
 // Max tub probes per soak slot / emergency refresh before declaring failure.
-// A dead probe costs 1 adventure (time is free); a live one lands and pays for
-// itself across the element's remaining piles. The cap is only a waste bound
-// for pathological maps where every granting tub is spent - on normal maps the
-// granting pool is small, so this effectively means "try every tub".
+// Every probe/soak line prints its exact adventure delta, so the cost model is
+// verified in-run instead of assumed: spent-tub visits are expected to be free
+// page fetches (only a successful claim/soak form POST consumes an adventure),
+// making this cap a probe-count/time bound rather than an adventure budget. On
+// normal maps the granting pool is small, so this effectively means "try every
+// tub".
 int TUB_PROBE_CAP = 25;
 
 // ============================================================================
@@ -1126,22 +1128,24 @@ void main() {
                     if (active_turns_for_tub_type(soakTub.element) >= 10) continue; // this tub type already buffed
                     probes += 1;
                     print("  [Tub Probe " + probes + "] " + soakTub.name + " at (" + soakTub.x + ", " + soakTub.y + ") grants " + TUB_GRANTS[soakTub.element] + " - soaking for " + elem + "...", "blue");
+                    int advBeforeProbe = my_adventures();
                     int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
+                    int probeCost = advBeforeProbe - my_adventures();
                     tubsSoakedThisRun[soakTub.name] = true;
                     if (soakStatus == 2) {
                         soaksSpentCount += 1;
-                        print("  [Tub Spent] " + soakTub.name + " already claimed today - recorded in the ledger, probing the next candidate.", "orange");
+                        print("  [Tub Spent] " + soakTub.name + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate.", "orange");
                         continue;
                     }
                     soaksTriedCount += 1;
                     int resNow = get_live_resistance_levels(elem);
                     int soakEffectTurns = active_turns_for_tub_type(soakTub.element);
                     if (soakStatus == 1 || resNow > resBaseline || soakEffectTurns > 0) {
-                        print("  [Tub OK] " + soakTub.name + " soak landed after " + probes + " probe(s): " + cap_first(elem) + " res " + resBaseline + " -> " + resNow + " (waters turns: " + soakEffectTurns + ").", "blue");
+                        print("  [Tub OK] " + soakTub.name + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + cap_first(elem) + " res " + resBaseline + " -> " + resNow + " (waters turns: " + soakEffectTurns + ").", "blue");
                         slotLanded = true;
                         break;
                     }
-                    print("  [Tub Fail] " + soakTub.name + " returned status " + soakStatus + " with no effect/res change - probing the next candidate.", "red");
+                    print("  [Tub Fail] " + soakTub.name + " returned status " + soakStatus + " (visit cost " + probeCost + " adventure(s)) with no effect/res change - probing the next candidate.", "red");
                 }
                 if (slotLanded) buffLanded = true;
             }
@@ -1192,12 +1196,14 @@ void main() {
                             if (active_turns_for_tub_type(refreshTub.element) >= 10) continue; // this tub type already buffed
                             eProbes += 1;
                             print("  [Need More Res] Probing " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ") (needs res > " + targetPile.estReqRes + ")...", "orange");
+                            int advBeforeProbe = my_adventures();
                             int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
+                            int probeCost = advBeforeProbe - my_adventures();
                             tubsSoakedThisRun[refreshTub.name] = true;
                             if (soakStatus == 2) {
-                                print("  [Tub Spent] " + refreshTub.name + " already used today - probing the next candidate.", "orange");
+                                print("  [Tub Spent] " + refreshTub.name + " already used today (visit cost " + probeCost + " adventure(s)) - probing the next candidate.", "orange");
                             } else if (soakStatus != 1) {
-                                print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + " - probing the next candidate.", "red");
+                                print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + " (visit cost " + probeCost + " adventure(s)) - probing the next candidate.", "red");
                             }
                         }
                         print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub probe(s): " + get_live_resistance_levels(elem), "blue");
