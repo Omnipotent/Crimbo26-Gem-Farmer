@@ -1382,6 +1382,19 @@ void main() {
         print("  [Budget] " + freedTurns + " turn(s) had no element with buff-window headroom left to take them - left unspent rather than mined unbuffed.", "orange");
     }
 
+    // Execution-time suffix sums of the static allocation: at each element's
+    // start, what every LATER element in execution order was promised. Live
+    // runs use it to hand freed budget (Tub FAILURE forfeits, exhausted lists)
+    // to later elements instead of letting it evaporate - the 2026-12-23 run
+    // planned 285/285 turns and spent 84 because forfeited turns could only
+    // roll into elements whose OWN allocation was zero.
+    int[string] suffixAlloc;
+    int suffixAcc = 0;
+    for (int si = count(targetElems) - 1; si >= 0; si--) {
+        suffixAlloc[targetElems[si]] = suffixAcc;
+        suffixAcc += allocatedTurns[targetElems[si]];
+    }
+
     int totalEstimatedGems = 0;
     int totalTurnsPlanned = 0;
 
@@ -1411,6 +1424,26 @@ void main() {
                 print("-----------------------------------------");
                 print("Skipping " + to_upper_case(elem) + ": 0 turns allocated in current plan" + ((ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) ? (" - all " + ELEM_BELOW_FLOOR[elem] + " remaining unspent pile(s) pay below the floor (minGemsPerTurn = " + minGemsPerTurn + ")") : " (no eligible piles remain unspent today - the visit ledger has them)"), "orange");
                 continue;
+            }
+        }
+
+        // Execution-time reallocation of freed budget: earlier elements can free
+        // adventures (Tub FAILURE forfeits, exhausted lists) that the static
+        // plan never handed on. Hand the surplus beyond this element's
+        // allocation AND every later element's allocation to this element,
+        // capped by its buff-window headroom (gear-only elements need no
+        // window, so they are capped by their list instead) - never mine
+        // unbuffed past the window. Live runs only: the dry run previews the
+        // static allocation.
+        if (!dryRun && !isRollover && my_adventures() > turnsForThisElem + suffixAlloc[elem]) {
+            int surplus = my_adventures() - suffixAlloc[elem] - turnsForThisElem;
+            int headroom = (elemUnbuffedRes[elem] >= 51) ? (elemPileCounts[elem] - turnsForThisElem) : (elemWindowRaw[elem] - turnsForThisElem);
+            if (headroom > 0) {
+                int take = (surplus < headroom) ? surplus : headroom;
+                if (take > 0) {
+                    print("  [Rollover] Earlier elements freed " + take + " adventure(s) the static plan never handed on (forfeits / short lists); this element absorbs them up to its headroom.", "orange");
+                    turnsForThisElem += take;
+                }
             }
         }
 
@@ -1539,11 +1572,28 @@ void main() {
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
             if (!buffLanded && realRes < topReqRes) {
-                // No granting tub landed and live resistance cannot even reach the
-                // plan's top pile: farming now would burn time on gated refuses and
-                // mine only scraps. Stop clean; leftovers roll over to later elements.
-                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Skipping this element's piles instead of farming blind; leftover adventures roll over to later elements.", "red");
-                continue;
+                // No granting tub landed and live resistance cannot reach the
+                // plan's top pile. Farming the FULL planned list would burn
+                // visits on gated refuses; forfeiting the element entirely (the
+                // old behavior) strands its whole allocation - the 2026-12-23
+                // run forfeited stench and hot and ended with 201 adventures
+                // unspent. Middle path: mine only the value-sorted prefix whose
+                // estReqRes live res covers. A gate inside that prefix (estReqRes
+                // scatter) costs zero adventures, so the risk is free; everything
+                // above live res rolls over to later elements.
+                int resCoveredTurns = 0;
+                for (int cp = 0; cp < elemPileCounts[elem]; cp++) {
+                    if (elemPiles[elem, cp].estReqRes <= realRes) resCoveredTurns = cp + 1;
+                    else break;
+                }
+                if (resCoveredTurns <= 0) {
+                    print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " and no scheduled pile is inside it - skipping this element instead of farming blind; leftover adventures roll over to later elements.", "red");
+                    continue;
+                }
+                int coveredYield = 0;
+                for (int cy = 0; cy < resCoveredTurns; cy++) coveredYield += estimate_payout_gems(elemPiles[elem, cy].dist);
+                print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Farming only the " + resCoveredTurns + " pile(s) live res covers (~" + coveredYield + " gems est.); the rest of the allocation rolls over to later elements.", "red");
+                farmTurns = (resCoveredTurns < farmTurns) ? resCoveredTurns : farmTurns;
             }
             if (tubTurns > 0 && !buffLanded) {
                 print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + topReqRes + " res needed) - continuing without a soak.", "orange");
