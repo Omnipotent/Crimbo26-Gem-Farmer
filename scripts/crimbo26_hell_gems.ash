@@ -11,11 +11,19 @@ script "crimbo26_hell_gems.ash";
 // test toggles must never leak into a later day's production run):
 //   set _crimbo26Gems_adventures = 0        (0 = use all available adventures)
 //   set _crimbo26Gems_elements = hot,cold,spooky,stench,sleaze
-//   set _crimbo26Gems_minGemsPerTurn = 30   (value floor per pile, estimated gems;
+//   set crimbo26Gems_minGemsPerTurn = 30    PERMANENT value floor per pile
+//                                          (estimated gems; survives rollover
+//                                          like maximizeYield/doubleDipTubs).
 //                                          DEFAULT 30 ~= dist >= 464 under the
 //                                          measured payout law: piles below it
 //                                          pay scraps and are left unmined.
-//                                          0 = mine every eligible pile.)
+//                                          0 = mine every eligible pile.
+//                                          Precedence: crimbo26Gems_once
+//                                          override > daily _crimbo26Gems_... >
+//                                          permanent crimbo26Gems_... > default.
+//                                          A value set via the daily key is
+//                                          copied into the permanent key once,
+//                                          with a loud print, so it survives.
 //   set _crimbo26Gems_dryRun = false        NOTE: 'crimbo26_hell_gems dry' does NOT enable
 //                                          dry run - trailing call arguments are silently ignored
 //                                          because main() takes zero parameters (ADR Decision 4: a
@@ -944,8 +952,35 @@ void main() {
     // that a pile pays less than half of a far pile's typical payout. Override in
     // BOTH directions: 0 mines every eligible pile (max raw gems, max wall-clock),
     // higher cuts deeper into the tail.
-    string minGemsRaw = get_knob("minGemsPerTurn", "0", onceOverrides);
+    //
+    // Precedence: per-run once-override > DAILY key (_crimbo26Gems_minGemsPerTurn)
+    // > PERMANENT key (crimbo26Gems_minGemsPerTurn, survives rollover like
+    // maximizeYield/doubleDipTubs) > default 30. A value set via the DAILY key is
+    // copied into the PERMANENT key once (with a loud print naming both keys), so
+    // a floor the user deliberately set does not evaporate at rollover.
+    string minGemsRaw = "";
+    string minGemsSource = "default";
+    if (onceOverrides contains "mingemsperturn") {
+        minGemsRaw = onceOverrides["mingemsperturn"];
+        minGemsSource = "per-run override (crimbo26Gems_once)";
+    } else {
+        string dailyMin = get_property("_crimbo26Gems_minGemsPerTurn");
+        string permMin = get_property("crimbo26Gems_minGemsPerTurn");
+        if (dailyMin != "" && permMin == "") {
+            set_property("crimbo26Gems_minGemsPerTurn", dailyMin);
+            print("[Floor] Copied today's daily _crimbo26Gems_minGemsPerTurn = '" + dailyMin + "' into the permanent key crimbo26Gems_minGemsPerTurn so it survives rollover. To change it: set crimbo26Gems_minGemsPerTurn = <value>. To fall back to the default 30: set crimbo26Gems_minGemsPerTurn = '' and _crimbo26Gems_minGemsPerTurn = ''.", "orange");
+            permMin = dailyMin;
+        }
+        if (dailyMin != "") {
+            minGemsRaw = dailyMin;
+            minGemsSource = "daily _crimbo26Gems_minGemsPerTurn";
+        } else if (permMin != "") {
+            minGemsRaw = permMin;
+            minGemsSource = "permanent crimbo26Gems_minGemsPerTurn";
+        }
+    }
     int minGemsPerTurn = (minGemsRaw == "") ? 30 : to_int(minGemsRaw);
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line.", "blue");
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -1366,7 +1401,7 @@ void main() {
         }
         print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
         if (ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) {
-            print("  [Marginal] Floor _crimbo26Gems_minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor). Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set the floor to 0 to mine them anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
+            print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor). Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine them anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
         }
 
         int liveResNow = get_live_resistance_levels(elem);
