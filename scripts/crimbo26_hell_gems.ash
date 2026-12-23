@@ -179,7 +179,7 @@ int[string] RUN_ACTUAL_COUNT;
 
 // [ResGap] telemetry (ADR 28): resistance-binding gates/skips and the share
 // whose est gap is <= +3 - the exact band Astral Shell (+1 all) and Elemental
-// Sausesphere (+2 all) cover at zero adventure cost. Fresh per invocation
+// Saucesphere (+2 all) cover at zero adventure cost. Fresh per invocation
 // like RUN_ACTUAL_GEMS. MP-only casting stays OUT of the script until this
 // data shows the gaps are worth real MP.
 int RUN_RES_GATE_TOTAL = 0;
@@ -1731,7 +1731,7 @@ void main() {
                     // [ResGap] telemetry (ADR 28): count EVERY gate (not just
                     // the first 3 that print) and flag the ones whose est gap
                     // sits inside the +3 that Astral Shell (+1) and Elemental
-                    // Sausesphere (+2) cover at zero adventure cost.
+                    // Saucesphere (+2) cover at zero adventure cost.
                     RUN_RES_GATE_TOTAL += 1;
                     int liveAtGate = get_live_resistance_levels(elem);
                     int estGap = targetPile.estReqRes - liveAtGate;
@@ -1743,7 +1743,7 @@ void main() {
                     if (rejectedCount <= 3) {
                         string gapNote;
                         if (estGap > 0 && estGap <= 3) {
-                            gapNote = "est gap +" + estGap + " - inside +3 (Astral Shell + Elemental Sausesphere)";
+                            gapNote = "est gap +" + estGap + " - inside +3 (Astral Shell + Elemental Saucesphere)";
                         } else if (estGap > 3) {
                             gapNote = "est gap +" + estGap + " - beyond +3 skill reach";
                         } else {
@@ -1969,7 +1969,7 @@ void main() {
             if (RUN_SWEEP_SKIP_TOTAL > 0) {
                 sweepSkipNote = " (" + RUN_SWEEP_SKIP_GEMS + " est gems left on the table";
                 if (RUN_SWEEP_SKIP_WITHIN3 > 0) {
-                    sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of Astral Shell + Elemental Sausesphere reach (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " gems)";
+                    sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of Astral Shell + Elemental Saucesphere reach (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " gems)";
                 }
                 sweepSkipNote += ")";
             }
@@ -2001,7 +2001,7 @@ void main() {
     if (!dryRun) {
         // [ResGap] go/no-go line (ADR 28): how much value sat behind a
         // resistance gap <= +3 - the band Astral Shell (+1) and Elemental
-        // Sausesphere (+2) cover at zero adventure cost. A meaningful
+        // Saucesphere (+2) cover at zero adventure cost. A meaningful
         // within-+3 share is the evidence needed before adding gap-filling
         // casts behind a knob; until then the script does not cast.
         int resGapAll = RUN_RES_GATE_TOTAL + RUN_SWEEP_SKIP_TOTAL;
@@ -2009,9 +2009,9 @@ void main() {
         int resGapGems3 = RUN_RES_GATE_GEMS_WITHIN3 + RUN_SWEEP_SKIP_GEMS_WITHIN3;
         string resGapLine;
         if (resGapAll == 0) {
-            resGapLine = "[ResGap] No resistance-binding gates or skips this run - live resistance never capped the walk, so skill res buffs (Astral Shell +1, Elemental Sausesphere +2) would have added nothing.";
+            resGapLine = "[ResGap] No resistance-binding gates or skips this run - live resistance never capped the walk, so skill res buffs (Astral Shell +1, Elemental Saucesphere +2) would have added nothing.";
         } else {
-            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Sausesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting stays out of the script until this share proves worth the MP.";
+            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Saucesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting stays out of the script until this share proves worth the MP.";
         }
         if (resGapWithin3 > 0) {
             print(resGapLine, "orange");
