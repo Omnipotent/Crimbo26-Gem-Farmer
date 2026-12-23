@@ -103,6 +103,12 @@ TUB_TYPES[2] = "cold";
 TUB_TYPES[3] = "spooky";
 TUB_TYPES[4] = "hot";
 
+// Structural dry-run guarantee: set from main() right after the knob is parsed.
+// claim_poi refuses to issue ANY visit while this is true, so even a future edit
+// that leaks a claim into the dry-run path cannot spend an adventure - it will
+// scream in red instead.
+boolean DRY_RUN_MODE = false;
+
 // Max tub probes per soak slot / emergency refresh before declaring failure.
 // Every probe/soak line prints its exact adventure delta, so the cost model is
 // verified in-run instead of assumed: spent-tub visits are expected to be free
@@ -597,6 +603,10 @@ int[string] snapshot_gem_inventory() {
 //       "You don't want to hop in there again" on tubs) - recorded as spent
 //  -1 = other / unknown (deliberately NOT recorded in the ledger)
 int claim_poi(string url, string label, boolean debugMode, int x, int y, string category) {
+    if (DRY_RUN_MODE) {
+        print("  [SAFETY] claim_poi called for " + label + " during a DRY RUN - refusing to visit. A dry run must not spend a single adventure; check for a call site outside the !dryRun guard.", "red");
+        return -1;
+    }
     int advBefore = my_adventures();
 
     if (handling_choice()) {
@@ -824,6 +834,7 @@ void main() {
     if (targetElemsRaw == "") targetElemsRaw = "hot,cold,spooky,stench,sleaze";
 
     boolean dryRun = to_boolean(get_knob("dryrun", "", onceOverrides));
+    DRY_RUN_MODE = dryRun; // structural guarantee: claim_poi refuses visits while dry
     int minGemsPerTurn = to_int(get_knob("mingemsperturn", "0", onceOverrides));
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
