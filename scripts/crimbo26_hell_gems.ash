@@ -190,6 +190,18 @@ int RUN_SWEEP_SKIP_GEMS = 0;
 int RUN_SWEEP_SKIP_WITHIN3 = 0;
 int RUN_SWEEP_SKIP_GEMS_WITHIN3 = 0;
 
+// [Tub Spent] evidence (ADR 30): claim_poi's spent branch records WHICH refusal
+// phrase matched plus a raw snippet of the page around it. The [Tub Spent]
+// lines append it, so an already-claimed verdict is auditable instead of
+// trusted - the 2026-12-25 run found every granting tub spent on a fresh
+// ledger day and the log alone could not prove the page text.
+string LAST_SPENT_EVIDENCE = "";
+
+// Ledger size at scan time (ADR 30): lets the [Tub Anomaly] line tell tubs
+// already soaked earlier today by this script (normal) apart from every tub
+// spent on a fresh ledger (anomalous - tub state may not reset at rollover).
+int LEDGER_AT_SCAN = -1;
+
 // Per-element count of eligible piles REFUSED by the value floor
 // (_crimbo26Gems_minGemsPerTurn), printed as the [Marginal] line so the
 // floor's trade-off is visible every run instead of buried in a default.
@@ -773,7 +785,7 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
     // all walk the SAME order: allocation picks from the global value queue
     // while execution mines this list front-to-back, so any divergence mines
     // different piles than the plan counted.
-    sort eligible by -(value.estReqRes * 10000 - value.dist);
+    sort eligible by -(value.estReqRes * 10000 + value.dist);
     ELEM_SCRAP[elem] = scrap;
     ELEM_SCRAP_COUNT[elem] = scrapCount;
     return eligible;
@@ -843,8 +855,21 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
 
     if (contains_text(resp, "You've already done this") || contains_text(resp, "You don't want to hop in there again")) {
         ledgerRecord(x, y, "spent", "");
+        // ADR 30: capture WHICH phrase matched and the raw page around it, so
+        // the already-claimed verdict is auditable instead of trusted. The
+        // 2026-12-25 run found every granting tub spent on a fresh ledger day
+        // and the log alone could not prove the page text behind the match.
+        string spentPhrase = "You've already done this";
+        if (contains_text(resp, "You don't want to hop in there again")) {
+            spentPhrase = "You don't want to hop in there again";
+        }
+        int phPos = index_of(resp, spentPhrase);
+        int snipStart = (phPos > 80) ? phPos - 80 : 0;
+        int snipEnd = snipStart + 240;
+        if (snipEnd > length(resp)) snipEnd = length(resp);
+        LAST_SPENT_EVIDENCE = "matched \"" + spentPhrase + "\" | page: ..." + substring(resp, snipStart, snipEnd) + "...";
         if (debugMode) {
-            print("  [Spent] " + label + " is already done for today (pile: \"You've already done this.\" / tub: \"You don't want to hop in there again.\") - recorded in the visit ledger, not retrying.", "orange");
+            print("  [Spent] " + label + " is already done for today - " + LAST_SPENT_EVIDENCE + " - recorded in the visit ledger, not retrying.", "orange");
         }
         return 2;
     }
@@ -1167,7 +1192,8 @@ void main() {
 
     LabyNode[int] nodes = scan_labyrinth(debugMode);
     print("Scanned " + count(nodes) + " unspent Gem Piles & Tubs.");
-    print("Visit ledger: " + ledgerCount() + " location(s) already visited today (auto-clears at rollover).");
+    LEDGER_AT_SCAN = ledgerCount();
+    print("Visit ledger: " + LEDGER_AT_SCAN + " location(s) already visited today (auto-clears at rollover).");
     if (count(nodes) == 0) {
         print("No unspent Gem Piles or Tubs found.", "red");
         return;
@@ -1645,7 +1671,7 @@ void main() {
                     tubsSoakedThisRun[soakTub.name] = true;
                     if (soakStatus == 2) {
                         soaksSpentCount += 1;
-                        print("  [Tub Spent] " + soakTub.name + " at dist " + soakTub.dist + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate.", "orange");
+                        print("  [Tub Spent] " + soakTub.name + " at dist " + soakTub.dist + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate. Evidence: " + LAST_SPENT_EVIDENCE, "orange");
                         continue;
                     }
                     soaksTriedCount += 1;
@@ -1668,6 +1694,14 @@ void main() {
 
             int realRes = get_live_resistance_levels(elem);
             print("  [Live] Actual " + cap_first(elem) + " Resistance Levels: " + realRes, "blue");
+            if (!buffLanded && soaksSpentCount > 0 && soaksTriedCount == 0 && LEDGER_AT_SCAN == 0) {
+                // ADR 30: every probed tub refused as already-claimed, but the
+                // ledger was EMPTY at scan - a fresh day. Either something
+                // claimed these tubs outside this script earlier today, or tub
+                // state does not reset at rollover (ADR Decision 3's once-per-
+                // day assumption is unverified across days). Name both.
+                print("  [Tub Anomaly] Every probed granting tub reported already-claimed, but the visit ledger was EMPTY at scan (fresh day) - either something claimed these tubs outside this script earlier today, or tub state does NOT reset at rollover (the once-per-day assumption in ADR Decision 3 is unverified across days). Verify one tub manually in the browser before trusting the fallback.", "orange");
+            }
             int mineStart = 0;
             if (!buffLanded && realRes < topReqRes) {
                 // No granting tub landed and live resistance cannot reach the
@@ -1694,7 +1728,11 @@ void main() {
                 farmTurns = (resCoveredTurns < farmTurns) ? resCoveredTurns : farmTurns;
                 print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Mining only the " + resCoveredTurns + " tail pile(s) live res covers (~" + coveredYield + " gems est.), hardest-first inside that tail; the rest of the allocation rolls over to later elements.", "red");
             }
-            if (tubTurns > 0 && !buffLanded) {
+            // ADR 30: the "already covers the top pile" claim is only true when
+            // realRes >= topReqRes; unguarded, it printed a false reassurance
+            // after every Tub FAILURE tail demotion (2026-12-25 run: "live res
+            // 33 already covers the plan's top pile (~51 res needed)").
+            if (tubTurns > 0 && !buffLanded && realRes >= topReqRes) {
                 print("  [Tub Note] No granting tub landed (spent probes: " + soaksSpentCount + "), but live res " + realRes + " already covers the plan's top pile (~" + topReqRes + " res needed) - continuing without a soak.", "orange");
             }
 
@@ -1770,7 +1808,7 @@ void main() {
                             int probeCost = advBeforeProbe - my_adventures();
                             tubsSoakedThisRun[refreshTub.name] = true;
                             if (soakStatus == 2) {
-                                print("  [Tub Spent] " + refreshTub.name + " already used today (visit cost " + probeCost + " adventure(s)) - probing the next candidate.", "orange");
+                                print("  [Tub Spent] " + refreshTub.name + " already used today (visit cost " + probeCost + " adventure(s)) - probing the next candidate. Evidence: " + LAST_SPENT_EVIDENCE, "orange");
                             } else if (soakStatus != 1) {
                                 print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + " (visit cost " + probeCost + " adventure(s)) - probing the next candidate.", "red");
                             }
