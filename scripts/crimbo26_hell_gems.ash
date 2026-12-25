@@ -1655,6 +1655,26 @@ void main() {
     }
     if (count(execOrder) == nElems) targetElems = execOrder;
 
+    if (debugMode) {
+        // Exec-order decision telemetry (sixth-run open item): the 2026-12-25
+        // sixth run executed sleaze (49t printed) before spooky (59t
+        // printed), contradicting the allocation-descending fallback, and
+        // the raw allocatedTurns values at ordering time are not otherwise
+        // visible in the log. Print the ordering inputs once per run so the
+        // next capture settles whether the fallback mis-ranked or the
+        // printed turns diverge from the ordering-time allocations.
+        string ordNote = "";
+        for (int oi = 0; oi < count(execOrder); oi++) {
+            string oE = execOrder[oi];
+            boolean oZero = (allocatedTurns[oE] > 0 && elemPileCounts[oE] > 0 && elemLiveRes[oE] >= elemPiles[oE, 0].estReqRes);
+            if (oi > 0) ordNote += " -> ";
+            ordNote += oE + " (" + allocatedTurns[oE] + "t, zeroRisk ";
+            if (oZero) ordNote += "yes"; else ordNote += "no";
+            ordNote += ")";
+        }
+        print("[DEBUG] exec order: " + ordNote, "orange");
+    }
+
     int[string] simTubTurnsLeft;
     simTubTurnsLeft["sleaze"] = active_turns_for_tub_type("sleaze");
     simTubTurnsLeft["stench"] = active_turns_for_tub_type("stench");
