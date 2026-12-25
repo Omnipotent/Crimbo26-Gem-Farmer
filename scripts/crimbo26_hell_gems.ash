@@ -58,6 +58,17 @@ script "crimbo26_hell_gems.ash";
 //                                          crimbo26Gems_once sweepFloor= override
 //                                          work too; same precedence as
 //                                          minGemsPerTurn.
+//   set crimbo26Gems_resBuff = false     +3 resistance-buff band for the
+//                                          leftover sweep (ADR 34 / ADR 29):
+//                                          Astral Shell (+1 all) and Elemental
+//                                          Saucesphere (+2 all), 10 MP each,
+//                                          cast on lapse at 0 adventure cost.
+//                                          DEFAULT: true (the 2026-12-25
+//                                          fifth run's [ResGap] data proved
+//                                          the band worth ~7444 est gems).
+//                                          Daily key _crimbo26Gems_resBuff
+//                                          and a crimbo26Gems_once resBuff=
+//                                          override work too; same precedence.
 //
 // PER-RUN (one-shot, consumed and cleared by the script - cannot leak):
 //   set crimbo26Gems_once = dryRun=true,adventures=50
@@ -182,8 +193,9 @@ int[string] RUN_ACTUAL_COUNT;
 // [ResGap] telemetry (ADR 28): resistance-binding gates/skips and the share
 // whose est gap is <= +3 - the exact band Astral Shell (+1 all) and Elemental
 // Saucesphere (+2 all) cover at zero adventure cost. Fresh per invocation
-// like RUN_ACTUAL_GEMS. MP-only casting stays OUT of the script until this
-// data shows the gaps are worth real MP.
+// like RUN_ACTUAL_GEMS. The 2026-12-25 fifth run's data (272 binding events,
+// 95 inside the +3 band ~= 7444 est gems) proved the MP share worth casting,
+// so ADR 34 implemented the ADR 29 knob: crimbo26Gems_resBuff (default ON).
 int RUN_RES_GATE_TOTAL = 0;
 int RUN_RES_GATE_WITHIN3 = 0;
 int RUN_RES_GATE_GEMS_WITHIN3 = 0;
@@ -191,6 +203,18 @@ int RUN_SWEEP_SKIP_TOTAL = 0;
 int RUN_SWEEP_SKIP_GEMS = 0;
 int RUN_SWEEP_SKIP_WITHIN3 = 0;
 int RUN_SWEEP_SKIP_GEMS_WITHIN3 = 0;
+
+// [ResBuff] state (ADR 34): the +3 MP-only resistance band the leftover sweep
+// keeps up. RES_BUFF_ENABLED is assigned from the preference in the main flow;
+// the two OFF flags are graceful-disable latches (skill absent / MP short /
+// cast did not take) so a missing prerequisite is noted ONCE instead of
+// retried on every candidate. RUN_* counters feed the [ResBuff] summary line.
+boolean RES_BUFF_ENABLED = true;
+boolean RES_BUFF_ASTRAL_OFF = false;
+boolean RES_BUFF_SAUCE_OFF = false;
+int RUN_RESBUFF_CASTS = 0;
+int RUN_RESBUFF_MP = 0;
+int RUN_RESBUFF_MINES = 0;
 
 // [Tub Spent] evidence (ADR 30): claim_poi's spent branch records WHICH refusal
 // phrase matched plus a raw snippet of the page around it. The [Tub Spent]
@@ -486,6 +510,93 @@ int get_planned_build_resistance(string elem) {
     int buildRes = to_int(numeric_modifier("Generated:_spec", modName));
     if (buildRes == 0) buildRes = to_int(numeric_modifier(modName));
     return buildRes;
+}
+
+// The ADR 29 knob, implemented by ADR 34: keep the +3 MP-only resistance
+// band up during the leftover sweep. Astral Shell (Turtle Tamer level 12,
+// 10 MP, skill #2012, effect "Astral Shell": +1 to ALL elements, duration =
+// the totem, 5-30 turns) and Elemental Saucesphere (Sauceror level 4,
+// 10 MP, skill #4007, effect "Elemental Saucesphere": +2 to ALL elements,
+// duration = the best saucepan IN INVENTORY, 5-20 turns; closet/Hagnk's
+// pans do NOT count). Wiki-verified 2026-12-25; the enum literals match
+// the battle-proven $skill/$effect names in UnderTheSeaGlobals.ash on this
+// machine, and use_skill($skill[...]) is the UnderTheSea.ash cast shape.
+//
+// Per-buff maintenance (ADR 29 constraint 1): the two durations differ
+// (11 vs 20 turns on the user's angelbone totem / frying brainpan), so
+// each buff is checked and recast independently via have_effect - a
+// uniform recast cycle would be wrong. Durations tick per ADVENTURE and
+// the sweep spends adventures, so mid-block lapses are expected.
+//
+// Graceful degradation, in order: have_skill guard (the character may not
+// have either skill - one-time note, band stays closed); MP guard (10
+// each, wiki-verified); post-cast verification via the Cold Resistance
+// numeric delta (+1 / +2 - both buffs are all-element, so
+// numeric_modifier sees them: ADR 29 constraint 4) with have_effect as
+// corroboration (the 2026-12-23 run once read have_effect 0 for an active
+// Waters buff - see active_turns_for_tub_type - so neither reader is
+// trusted alone). A cast that does not take (no totem / no saucepan in
+// inventory: the skill greys out and the server answers "You can't use
+// that skill.") disables THAT buff for the rest of the run with a one-time
+// note instead of retrying on every candidate. Deliberately NO
+// item_amount pre-check on pans/totems: the exact inventory item names
+// are unverified, and post-cast delta verification covers every
+// missing-prerequisite case uniformly.
+//
+// Scope: sweep-only for now. The element loop's own gates pull the tub
+// lever (+21, a different tool), and the 2026-12-25 fifth run's [ResGap]
+// showed element gates 0 vs sweep skips 272. Extend to the gate path if a
+// future run's RUN_RES_GATE_WITHIN3 shows element gates inside the +3.
+void ensureResBuffs() {
+    if (!RES_BUFF_ENABLED) return;
+    // --- Astral Shell: +1 to all elements, 10 MP ---
+    if (!RES_BUFF_ASTRAL_OFF && have_effect($effect[Astral Shell]) <= 0) {
+        if (!have_skill($skill[Astral Shell])) {
+            RES_BUFF_ASTRAL_OFF = true;
+            print("  [ResBuff] Astral Shell: this character does not have the skill (Turtle Tamer level 12?) - the +1 band stays closed.", "orange");
+        } else if (my_mp() < 10) {
+            RES_BUFF_ASTRAL_OFF = true;
+            print("  [ResBuff] Astral Shell: MP short (needs 10, has " + my_mp() + ") - the +1 band stays closed.", "orange");
+        } else {
+            int resBefore = get_live_resistance_levels("cold");
+            int mpBefore = my_mp();
+            use_skill($skill[Astral Shell]);
+            RUN_RESBUFF_CASTS += 1;
+            int delta = get_live_resistance_levels("cold") - resBefore;
+            int turnsLeft = have_effect($effect[Astral Shell]);
+            if (delta >= 1 || turnsLeft > 0) {
+                RUN_RESBUFF_MP += (mpBefore - my_mp());
+                print("  [ResBuff] cast Astral Shell (+1 all resistance" + (turnsLeft > 0 ? (", " + turnsLeft + "t on the clock") : "") + ", " + (mpBefore - my_mp()) + " MP)");
+            } else {
+                RES_BUFF_ASTRAL_OFF = true;
+                print("  [ResBuff] Astral Shell cast did not take (no totem in inventory/equipped? effect unreadable by have_effect?) - the +1 band is disabled for this run.", "orange");
+            }
+        }
+    }
+    // --- Elemental Saucesphere: +2 to all elements, 10 MP ---
+    if (!RES_BUFF_SAUCE_OFF && have_effect($effect[Elemental Saucesphere]) <= 0) {
+        if (!have_skill($skill[Elemental Saucesphere])) {
+            RES_BUFF_SAUCE_OFF = true;
+            print("  [ResBuff] Elemental Saucesphere: this character does not have the skill (Sauceror level 4?) - the +2 band stays closed.", "orange");
+        } else if (my_mp() < 10) {
+            RES_BUFF_SAUCE_OFF = true;
+            print("  [ResBuff] Elemental Saucesphere: MP short (needs 10, has " + my_mp() + ") - the +2 band stays closed.", "orange");
+        } else {
+            int resBefore = get_live_resistance_levels("cold");
+            int mpBefore = my_mp();
+            use_skill($skill[Elemental Saucesphere]);
+            RUN_RESBUFF_CASTS += 1;
+            int delta = get_live_resistance_levels("cold") - resBefore;
+            int turnsLeft = have_effect($effect[Elemental Saucesphere]);
+            if (delta >= 2 || turnsLeft > 0) {
+                RUN_RESBUFF_MP += (mpBefore - my_mp());
+                print("  [ResBuff] cast Elemental Saucesphere (+2 all resistance" + (turnsLeft > 0 ? (", " + turnsLeft + "t on the clock") : "") + ", " + (mpBefore - my_mp()) + " MP)");
+            } else {
+                RES_BUFF_SAUCE_OFF = true;
+                print("  [ResBuff] Elemental Saucesphere cast did not take (no saucepan in inventory? effect unreadable by have_effect?) - the +2 band is disabled for this run.", "orange");
+            }
+        }
+    }
 }
 
 LabyNode[int] scan_labyrinth(boolean debugMode) {
@@ -969,14 +1080,30 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
         matcher reqM = create_matcher("\\(requires ([0-9]+ [^)]+)\\)", resp);
         int gateReq = 0;
         string reqTxt = "";
+        string reqElem = "";
         if (find(reqM) && group_count(reqM) >= 1) {
             reqTxt = group(reqM, 1);
             string[int] reqParts = split_string(reqTxt, " ");
             if (count(reqParts) > 0 && is_integer(reqParts[0])) gateReq = to_int(reqParts[0]);
+            if (count(reqParts) >= 2) reqElem = to_lower_case(reqParts[1]);
         }
         ledgerRecord(x, y, "gated", (gateReq > 0) ? to_string(gateReq) : "");
         if (debugMode) {
-            print("  [InsufficientRes] " + label + " requires " + ((reqTxt != "") ? reqTxt : "more resistance") + ".", "orange");
+            // ADR 34 visibility: position + a live read of the gating element
+            // at gate time, so every gate is auditable as legitimate (live <
+            // req) or as a mismatch (live >= req yet the page disabled the
+            // button). The 2026-12-25 fifth run printed bare "requires 44
+            // cold resistance" gates mid-cold-sweep while the cold maximizer
+            // scored 44 - this line settles whether that is the strict-
+            // greater game check or a live read lower than assumed.
+            string liveNote = "";
+            boolean reqElemKnown = (reqElem == "cold" || reqElem == "spooky" || reqElem == "hot" || reqElem == "stench" || reqElem == "sleaze");
+            if (gateReq > 0 && reqElemKnown) {
+                int liveNow = get_live_resistance_levels(reqElem);
+                liveNote = " | live " + reqElem + " resistance: " + liveNow;
+                if (liveNow >= gateReq) liveNote += " - MISMATCH: live >= req yet the page disabled the button";
+            }
+            print("  [InsufficientRes] " + label + " at (" + x + ", " + y + ") requires " + ((reqTxt != "") ? reqTxt : "more resistance") + "." + liveNote, "orange");
             int disPos = index_of(to_lower_case(resp), "pick them up");
             if (disPos >= 0) {
                 int ctxStart = (disPos > 150) ? disPos - 150 : 0;
@@ -1143,7 +1270,7 @@ void main() {
             string lk = to_lower_case(ok);
             if (lk != "" && substring(lk, 0, 1) == "_") lk = substring(lk, 1); // tolerate a leading underscore
             if (index_of(lk, "crimbo26gems_") == 0) lk = substring(lk, 13); // tolerate the full prefix
-            if (lk == "adventures" || lk == "elements" || lk == "mingemsperturn" || lk == "sweepfloor" || lk == "dryrun" || lk == "debug") {
+            if (lk == "adventures" || lk == "elements" || lk == "mingemsperturn" || lk == "sweepfloor" || lk == "resbuff" || lk == "dryrun" || lk == "debug") {
                 onceOverrides[lk] = ov;
                 onceApplied += (onceApplied == "" ? "" : ", ") + lk + "=" + ov;
             } else {
@@ -1152,7 +1279,7 @@ void main() {
         }
         print("[Once] Per-run overrides (consumed and cleared now): " + ((onceApplied != "") ? onceApplied : "none"), "blue");
         if (onceIgnored != "") {
-            print("[Once] Ignored unknown key(s): " + onceIgnored + " (valid: adventures, elements, minGemsPerTurn, sweepFloor, dryRun, debug)", "orange");
+            print("[Once] Ignored unknown key(s): " + onceIgnored + " (valid: adventures, elements, minGemsPerTurn, sweepFloor, resBuff, dryRun, debug)", "orange");
         }
     }
 
@@ -1245,6 +1372,32 @@ void main() {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
     print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ".", "blue");
+    // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
+    // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
+    // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
+    // adventure cost. DEFAULT ON: the 2026-12-25 fifth run's own [ResGap]
+    // data proved the value (95 skips inside the +3 band ~= 7444 est gems
+    // while 127 adventures sat unspent). Precedence mirrors sweepFloor:
+    // once-override > daily > permanent > default.
+    boolean resBuffEnabled = true;
+    string rbRaw = "";
+    if (onceOverrides contains "resbuff") {
+        rbRaw = onceOverrides["resbuff"];
+    } else {
+        string rbDaily = get_property("_crimbo26Gems_resBuff");
+        string rbPerm = get_property("crimbo26Gems_resBuff");
+        if (rbDaily != "") {
+            rbRaw = rbDaily;
+        } else if (rbPerm != "") {
+            rbRaw = rbPerm;
+        }
+    }
+    if (rbRaw != "") resBuffEnabled = to_boolean(rbRaw);
+    RES_BUFF_ENABLED = resBuffEnabled;
+    string resBuffKnobState;
+    if (RES_BUFF_ENABLED) resBuffKnobState = "ON";
+    else resBuffKnobState = "OFF";
+    print("[ResBuff] knob = " + resBuffKnobState + " (ADR 34): the sweep casts Astral Shell (+1 all) and Elemental Saucesphere (+2 all), 10 MP each, when they lapse - 0 adventure cost. To disable: set _crimbo26Gems_resBuff = false.", "blue");
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -2144,6 +2297,7 @@ void main() {
             print("[Leftover Sweep] " + sweepBudget + " adventure(s) remain after every element ran. Sweep floor = " + sweepFloorDesc + ": the sweep walks the best " + sweepCount + " remaining pile(s) at or above it (gear-only, no tub soaks, per-element blocks so equipment changes at most once per element) until adventures run out." + sweepRefusedNote, "orange");
             int sweepMined = 0;
             int sweepSpent = 0;
+            int sweepSpentSharedHits = 0;
             int sweepGated = 0;
             int sweepGems = 0;
             int sweepGearSets = 0;
@@ -2162,6 +2316,14 @@ void main() {
                     sweepLastElem = cand.element;
                     sweepGearSets += 1;
                 }
+                // ADR 34: keep the +3 MP-only band up BEFORE the live read -
+                // both buffs are all-element and numeric_modifier sees them
+                // (ADR 29 constraint 4), so sLive below rises by up to +3 and
+                // the within-band skips become mines instead of silent skips.
+                ensureResBuffs();
+                int sBuffMod = 0;
+                if (have_effect($effect[Astral Shell]) > 0) sBuffMod += 1;
+                if (have_effect($effect[Elemental Saucesphere]) > 0) sBuffMod += 2;
                 int sLive = get_live_resistance_levels(cand.element);
                 if (cand.estReqRes > sLive) {
                     // [ResGap] telemetry (ADR 28): skips above live resistance
@@ -2183,9 +2345,24 @@ void main() {
                     int gained = item_amount(GEM_ITEM_MAP[cand.element]) - gemsBefore;
                     sweepMined += 1;
                     sweepGems += gained;
+                    // ADR 34 attribution: a pile whose est requirement exceeded
+                    // the GEAR-ONLY live read (sLive minus the buff contribution)
+                    // is buff-enabled - the +3 band turned it from a skip into a
+                    // mine. RUN_RESBUFF_MINES feeds the [ResBuff] summary line.
+                    if (cand.estReqRes > sLive - sBuffMod) RUN_RESBUFF_MINES += 1;
                     print("  [Sweep " + sweepMined + "] Mined " + cand.name + " at (" + cand.x + ", " + cand.y + ") +" + gained + " gems (" + cand.element + ")");
                 } else if (sweepStatus == 2) {
                     sweepSpent += 1;
+                    // ADR 34: mirror of the main loop's churn telemetry - the
+                    // 2026-12-25 fifth run burned 413 zero-adv sweep fetches on
+                    // already-claimed piles; this answers whether the feed's
+                    // spentshared key could pre-filter them at scan time. Tile
+                    // encoding matches scan_labyrinth (N=1333, C=666).
+                    int spentTileIdx = (cand.x + 666) + (cand.y + 666) * 1333;
+                    if (sharedSpentTiles contains spentTileIdx) sweepSpentSharedHits += 1;
+                    if (debugMode) {
+                        print("  [DEBUG] sweep spent pile at (" + cand.x + ", " + cand.y + ") tile " + spentTileIdx + (sharedSpentTiles contains spentTileIdx ? " IS listed in feed spentshared" : " NOT listed in feed spentshared"), "orange");
+                    }
                 } else if (sweepStatus == 0) {
                     sweepGated += 1; // true requirement recorded in the ledger, 0 adv cost
                 }
@@ -2194,11 +2371,34 @@ void main() {
             if (RUN_SWEEP_SKIP_TOTAL > 0) {
                 sweepSkipNote = " (" + RUN_SWEEP_SKIP_GEMS + " est gems left on the table";
                 if (RUN_SWEEP_SKIP_WITHIN3 > 0) {
-                    sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of Astral Shell + Elemental Saucesphere reach (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " gems)";
+                    // With casts landed, a within-+3 skip is BEYOND even the
+                    // buff band (tub territory); with no cast landing, it is
+                    // the castable band the knob exists for. Name which.
+                    if (RUN_RESBUFF_CASTS > 0) {
+                        sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of live - BEYOND the +3 buff band (tub territory)";
+                    } else {
+                        sweepSkipNote += ", " + RUN_SWEEP_SKIP_WITHIN3 + " within +3 of Astral Shell + Elemental Saucesphere reach (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " gems)";
+                    }
                 }
                 sweepSkipNote += ")";
             }
-            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s) across " + sweepGearSets + " gear set(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed, " + sweepGated + " gated, " + RUN_SWEEP_SKIP_TOTAL + " above live resistance (left for future runs)" + sweepSkipNote + ".", "blue");
+            string sweepSpentNote = "";
+            if (sweepSpent > 0 && sweepSpentSharedHits > 0) {
+                sweepSpentNote = " (" + sweepSpentSharedHits + "/" + sweepSpent + " of them WERE already listed in the feed's spentshared key - a scan-time membership filter is warranted)";
+            }
+            print("[Leftover Sweep] Spent " + (sweepBudget - my_adventures()) + " of " + sweepBudget + " adventure(s) across " + sweepGearSets + " gear set(s): mined " + sweepMined + " pile(s) for ~" + sweepGems + " gems; " + sweepSpent + " already claimed" + sweepSpentNote + ", " + sweepGated + " gated, " + RUN_SWEEP_SKIP_TOTAL + " above live resistance (left for future runs)" + sweepSkipNote + ".", "blue");
+            // ADR 34 [ResBuff] summary: what the +3 band cost and bought.
+            if (RES_BUFF_ENABLED) {
+                string resBuffNote;
+                if (RUN_RESBUFF_CASTS == 0) resBuffNote = " - no cast was needed (buffs already up when the sweep started, or unavailable: see the [ResBuff] notes above)";
+                else resBuffNote = "";
+                string resBuffColor;
+                if (RUN_RESBUFF_CASTS > 0 || RUN_RESBUFF_MINES > 0) resBuffColor = "blue";
+                else resBuffColor = "orange";
+                print("[ResBuff] " + RUN_RESBUFF_CASTS + " cast(s) (~" + RUN_RESBUFF_MP + " MP), " + RUN_RESBUFF_MINES + " sweep pile(s) mined that gear-only live resistance could not reach" + resBuffNote + ".", resBuffColor);
+            } else if (RUN_SWEEP_SKIP_WITHIN3 > 0) {
+                print("[ResBuff] knob OFF - " + RUN_SWEEP_SKIP_WITHIN3 + " skipped pile(s) (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " est gems) sat inside the +3 Astral Shell + Elemental Saucesphere band; set _crimbo26Gems_resBuff = true to cast them.", "orange");
+            }
         } else if (belowFloorCount > 0) {
             // The sweep's entire supply sits below its floor: refuse it rather
             // than end the run with a scrap tail (ADR 22/26 - the metric is
@@ -2224,11 +2424,14 @@ void main() {
     }
 
     if (!dryRun) {
-        // [ResGap] go/no-go line (ADR 28): how much value sat behind a
-        // resistance gap <= +3 - the band Astral Shell (+1) and Elemental
-        // Saucesphere (+2) cover at zero adventure cost. A meaningful
-        // within-+3 share is the evidence needed before adding gap-filling
-        // casts behind a knob; until then the script does not cast.
+        // [ResGap] line (ADR 28, reworded by ADR 34): how much value sat
+        // behind a resistance gap <= +3 - the band Astral Shell (+1) and
+        // Elemental Saucesphere (+2) cover at zero adventure cost. The
+        // 2026-12-25 fifth run proved that share (95 events ~= 7444 est
+        // gems), so ADR 34 added the gap-filling casts behind the
+        // crimbo26Gems_resBuff knob (default ON). A within-+3 count above
+        // zero now means the knob was off, a prerequisite was missing, or
+        // MP ran short - the [ResBuff] lines say which.
         int resGapAll = RUN_RES_GATE_TOTAL + RUN_SWEEP_SKIP_TOTAL;
         int resGapWithin3 = RUN_RES_GATE_WITHIN3 + RUN_SWEEP_SKIP_WITHIN3;
         int resGapGems3 = RUN_RES_GATE_GEMS_WITHIN3 + RUN_SWEEP_SKIP_GEMS_WITHIN3;
@@ -2236,7 +2439,7 @@ void main() {
         if (resGapAll == 0) {
             resGapLine = "[ResGap] No resistance-binding gates or skips this run - live resistance never capped the walk, so skill res buffs (Astral Shell +1, Elemental Saucesphere +2) would have added nothing.";
         } else {
-            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Saucesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting stays out of the script until this share proves worth the MP.";
+            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Saucesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting now lives behind crimbo26Gems_resBuff (ADR 34, default ON): a within-+3 count above zero means the knob was off, a prerequisite was missing, or MP ran short during the sweep.";
         }
         if (resGapWithin3 > 0) {
             print(resGapLine, "orange");
