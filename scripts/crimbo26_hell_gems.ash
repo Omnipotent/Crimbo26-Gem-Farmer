@@ -162,14 +162,16 @@ boolean DRY_RUN_MODE = false;
 boolean STOP_REQUESTED = false;
 string STOP_FLAG_PROP = "_crimbo26Gems_stop";
 
-// Max tub probes per soak slot / emergency refresh before declaring failure.
-// Every probe/soak line prints its exact adventure delta, so the cost model is
-// verified in-run instead of assumed: spent-tub visits are expected to be free
-// page fetches (only a successful claim/soak form POST consumes an adventure),
-// making this cap a probe-count/time bound rather than an adventure budget. On
-// normal maps the granting pool is small, so this effectively means "try every
-// tub".
-int TUB_PROBE_CAP = 25;
+// TUB_PROBE_CAP (a fixed budget of 25 probes per soak slot / emergency
+// refresh) was REMOVED on 2026-12-25. Its premise - "on normal maps the
+// granting pool is small, so this effectively means try every tub" - only
+// held because the feed scan was simultaneously capped at 60 batches; with
+// the scan uncapped the retry pool can reach hundreds of tubs, and a fixed
+// probe budget silently gives up on fresh tubs standing behind a wall of
+// already-claimed ones (probing a claimed tub is a zero-adventure page
+// fetch). The pool itself - every tub granting the element, farthest-first -
+// is now the bound, and both probe loops poll the stop channel every
+// iteration.
 
 // Actual-yield telemetry: per-element sums of the TRUE gem counts landed by the
 // mining loop (item_amount delta across each claim), so the run reports what the
@@ -507,7 +509,7 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
     int pagesFetched = 0;
     boolean hasMore = true;
 
-    while (hasMore && pagesFetched < 60) {
+    while (hasMore) {
         string updJson = visit_url("crimbo26.php?action=updates&since=" + cursor, false);
         pagesFetched += 1;
 
@@ -622,6 +624,19 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
             hasMore = false;
         } else {
             cursor = nextSeq;
+        }
+
+        // The scan is uncapped - the feed is the only discovery source - so a
+        // pathologically large log would otherwise be an unabortable HTTP
+        // marathon. Poll the stop channel every 10 batches, like every other
+        // loop in the script; a stopped scan proceeds with what it collected
+        // and says so in the log.
+        if (pagesFetched % 10 == 0) {
+            checkStop("feed scan (batch " + pagesFetched + ")");
+            if (STOP_REQUESTED) {
+                print("[Scan] Stop requested during feed scan at batch " + pagesFetched + " - planning from " + rawRoomCount + " POI tuple(s) collected so far.", "orange");
+                break;
+            }
         }
     }
 
@@ -1642,7 +1657,7 @@ void main() {
                 // after a single try - one spent tub must never end the buff hunt.
                 int probes = 0;
                 boolean slotLanded = false;
-                for (int rc = 0; rc < elemTubRetryCount[elem] && probes < TUB_PROBE_CAP; rc++) {
+                for (int rc = 0; rc < elemTubRetryCount[elem]; rc++) {
                     if (my_adventures() <= 1) break;
                     checkStop("soak-probing tubs for " + cap_first(elem));
                     if (STOP_REQUESTED) break;
@@ -1793,7 +1808,7 @@ void main() {
                         emergencyTubTried = true;
                         int needRes = targetPile.estReqRes + 1;
                         int eProbes = 0;
-                        for (int ec = 0; ec < elemTubRetryCount[elem] && eProbes < TUB_PROBE_CAP; ec++) {
+                        for (int ec = 0; ec < elemTubRetryCount[elem]; ec++) {
                             if (get_live_resistance_levels(elem) >= needRes) break;
                             if (my_adventures() <= 1) break;
                             checkStop("emergency tub-probing for " + cap_first(elem));
