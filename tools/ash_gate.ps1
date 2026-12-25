@@ -11,7 +11,8 @@
 #   3. no one-arg group( calls (ASH requires group(int index, int count))
 #   4. no code-level estReqRes * 2 (payout law is estimate_payout_gems only;
 #                                  the 2 historical mentions are comments)
-#   5. maximize( call sites == 3  (sweepLastElem guard x2 + per-element blocks)
+#   5. maximize( call sites == 4  (get_unbuffed + get_planned_build simulate
+#                                  x2, per-element equip block, sweep guard)
 #   6. no unterminated string literals, no negative paren depth
 
 param([string]$Path = (Join-Path $PSScriptRoot '..\scripts\crimbo26_hell_gems.ash'))
@@ -66,7 +67,7 @@ Report 'paren depth at EOF' ($parenDepth -eq 0) ('= ' + $parenDepth + ' (expect 
 Report 'anomalies' ($anomalies.Count -eq 0) ($(if ($anomalies.Count -eq 0) { 'none' } else { $anomalies -join ' | ' }))
 Report 'one-arg group(' ($oneArgGroup.Count -eq 0) ($(if ($oneArgGroup.Count -eq 0) { 'none' } else { $oneArgGroup -join ', ' }))
 Report 'code-level estReqRes * 2' ($estReqResHits.Count -eq 0) ($(if ($estReqResHits.Count -eq 0) { 'none (comments excluded)' } else { $estReqResHits -join ', ' }))
-Report 'maximize( sites' ($maximizeSites -eq 3) ('= ' + $maximizeSites + ' (expect 3)')
+Report 'maximize( sites' ($maximizeSites -eq 4) ('= ' + $maximizeSites + ' (expect 4)')
 
 if ($fail) { Write-Output 'GATE FAILED - do not commit.'; exit 1 }
 Write-Output 'GATE PASSED.'

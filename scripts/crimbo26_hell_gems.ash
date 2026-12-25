@@ -204,6 +204,14 @@ string LAST_SPENT_EVIDENCE = "";
 // spent on a fresh ledger (anomalous - tub state may not reset at rollover).
 int LEDGER_AT_SCAN = -1;
 
+// Feed's "spentshared" tile list (parsed in scan_labyrinth). GLOBAL so the
+// mining loop can cross-check spent-pile hits against it: the 2026-12-25
+// run burned ~40 zero-adventure fetches per element on piles "already done
+// for today". The scan-time cross-check tested OUR ledger locations (0/116
+// matched) - the wrong population if spentshared tracks OTHER players'
+// spends; the mining-loop telemetry answers that directly.
+boolean[int] sharedSpentTiles;
+
 // Per-element count of eligible piles REFUSED by the value floor
 // (_crimbo26Gems_minGemsPerTurn), printed as the [Marginal] line so the
 // floor's trade-off is visible every run instead of buried in a default.
@@ -463,6 +471,23 @@ int get_live_resistance_levels(string elem) {
     return to_int(numeric_modifier(cap_first(elem) + " Resistance"));
 }
 
+// Simulated per-element build resistance INCLUDING active waters effects:
+// what the element will actually mine with once its build is equipped. A
+// raw get_live_resistance_levels read is only valid AFTER the element's
+// maximize has equipped its build; at plan time the character wears
+// whatever gear the previous run's last element left behind (observed
+// 2026-12-25: "Live Sleaze Resistance: 23" vs 33 actual, and cold/spooky
+// misread as non-zero-risk under leftover hot gear). Same simulate-maximize
+// pattern as get_unbuffed_gear_resistance (equip flag off + Generated:_spec
+// read), minus the waters subtraction - the waters contribution IS the point.
+int get_planned_build_resistance(string elem) {
+    string modName = cap_first(elem) + " Resistance";
+    maximize(MAX_STRINGS[elem], true);
+    int buildRes = to_int(numeric_modifier("Generated:_spec", modName));
+    if (buildRes == 0) buildRes = to_int(numeric_modifier(modName));
+    return buildRes;
+}
+
 LabyNode[int] scan_labyrinth(boolean debugMode) {
     LabyNode[int] nodes;
     int nodeCount = 0;
@@ -500,7 +525,6 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
     }
 
     boolean[int] spentTiles;
-    boolean[int] sharedSpentTiles; // parsed from the feed's "spentshared" key (see scan loop)
     boolean[int] hiddenTiles;
     string[int] rawRooms;
     int rawRoomCount = 0;
@@ -936,7 +960,7 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
         if (snipEnd > length(resp)) snipEnd = length(resp);
         LAST_SPENT_EVIDENCE = "matched \"" + spentPhrase + "\" | page: ..." + substring(resp, snipStart, snipEnd) + "...";
         if (debugMode) {
-            print("  [Spent] " + label + " is already done for today - " + LAST_SPENT_EVIDENCE + " - recorded in the visit ledger, not retrying.", "orange");
+            print("  [Spent] " + label + " at (" + x + ", " + y + ") is already done for today - " + LAST_SPENT_EVIDENCE + " - recorded in the visit ledger, not retrying.", "orange");
         }
         return 2;
     }
@@ -1325,14 +1349,19 @@ void main() {
     int[string] allocatedTurns;
     int remainingBudget = advBudget;
 
-    // Live resistance snapshot (gear + ACTIVE waters effects). The gear-only
-    // baseline (elemUnbuffedRes) SUBTRACTS active waters, so pricing soak
-    // needs and window math from it hides buffs that are already up: an
-    // element whose waters effect covers its top pile's requirement mines the
-    // far band with ZERO soak risk and must not be charged a phantom soak.
+    // Planned build resistance snapshot (simulated per-element maximize +
+    // ACTIVE waters effects). Two traps priced wrong before this: the
+    // gear-only baseline (elemUnbuffedRes) SUBTRACTS active waters, hiding
+    // buffs that are already up; and a raw numeric_modifier read measures
+    // whatever gear is CURRENTLY worn - leftovers from the previous run's
+    // last element (observed 2026-12-25: hot gear still equipped while
+    // planning cold/spooky, so both read below 51 and the zero-risk
+    // ordering silently did nothing). get_planned_build_resistance uses the
+    // simulate-maximize pattern (equip flag off + Generated:_spec), keeping
+    // the waters contribution in.
     int[string] elemLiveRes;
     foreach idx, elem in targetElems {
-        elemLiveRes[elem] = get_live_resistance_levels(elem);
+        elemLiveRes[elem] = get_planned_build_resistance(elem);
     }
 
     if (maximizeYield) {
@@ -1747,7 +1776,11 @@ void main() {
             print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor); budget/buff-window left " + ((elemPileCounts[elem] > farmTurns) ? (elemPileCounts[elem] - farmTurns) : 0) + " above-floor pile(s) unmined as well. Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine the below-floor ones anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
         }
 
-        int liveResNow = get_live_resistance_levels(elem);
+        // Simulated build + plan-time waters, NOT a raw read: at this point
+        // the element's build is not equipped yet (the maximize below does
+        // that), so a raw numeric_modifier measures wrong-gear leftovers
+        // (observed: "Live Sleaze Resistance: 23" vs 33 actual post-equip).
+        int liveResNow = elemLiveRes[elem];
         int tubDependentCount = 0;
         for (int rp = 0; rp < farmTurns; rp++) {
             if (elemPiles[elem, rp].estReqRes > liveResNow) tubDependentCount += 1;
@@ -1762,6 +1795,11 @@ void main() {
         if (!dryRun) {
             maximize(MAX_STRINGS[elem], false);
 
+            // KEYED BY POSITION (x,y), NOT by name: every tub of a type shares
+            // the bare feed title ("A Spooky Tub"), so a name key made the
+            // first probed tub shadow every same-type sibling - the 2026-12-25
+            // run's ~600-tub sleaze pool collapsed to exactly 1 probe per
+            // granting type (2 probes, then "pool exhausted").
             boolean[string] tubsSoakedThisRun;
             boolean[string] typesLandedThisRun;
             int soaksSpentCount = 0;
@@ -1782,7 +1820,7 @@ void main() {
                     checkStop("soak-probing tubs for " + cap_first(elem));
                     if (STOP_REQUESTED) break;
                     LabyNode soakTub = elemTubRetry[elem, rc];
-                    if (tubsSoakedThisRun contains soakTub.name) continue;
+                    if (tubsSoakedThisRun contains (soakTub.x + "," + soakTub.y)) continue;
                     // A type already landed this run only REFRESHES (same
                     // effect, zero res gain) - spend the slot on a different
                     // granting type so double-dip actually stacks two bonuses.
@@ -1803,7 +1841,7 @@ void main() {
                     }
                     int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
                     int probeCost = advBeforeProbe - my_adventures();
-                    tubsSoakedThisRun[soakTub.name] = true;
+                    tubsSoakedThisRun[soakTub.x + "," + soakTub.y] = true;
                     if (soakStatus == 2) {
                         soaksSpentCount += 1;
                         print("  [Tub Spent] " + soakTub.name + " at dist " + soakTub.dist + " already claimed today (visit cost " + probeCost + " adventure(s)) - recorded in the ledger, probing the next candidate. Evidence: " + LAST_SPENT_EVIDENCE, "orange");
@@ -1876,6 +1914,7 @@ void main() {
         int minedCount = 0;
             int rejectedCount = 0;
             int spentCount = 0;
+            int spentSharedHits = 0;
             boolean emergencyTubTried = false;
 
             for (int pIdx = mineStart; pIdx < elemPileCounts[elem] && minedCount < farmTurns; pIdx++) {
@@ -1899,6 +1938,19 @@ void main() {
                     print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") (+" + gained + " gems)");
                 } else if (status == 2) {
                     spentCount += 1;
+                    // Churn telemetry: was this spent tile ALREADY listed in the
+                    // feed's spentshared key? The 2026-12-25 run hit ~40 such
+                    // piles per element (zero-adventure fetches, one per stale
+                    // list entry). The scan-time cross-check tested OUR ledger
+                    // locations (0/116 matched) - the wrong population if
+                    // spentshared tracks OTHER players' spends; these hits
+                    // answer that directly. Tile encoding matches
+                    // scan_labyrinth (N=1333, C=666).
+                    int spentTileIdx = (targetPile.x + 666) + (targetPile.y + 666) * 1333;
+                    if (sharedSpentTiles contains spentTileIdx) spentSharedHits += 1;
+                    if (debugMode) {
+                        print("  [DEBUG] spent pile at (" + targetPile.x + ", " + targetPile.y + ") tile " + spentTileIdx + (sharedSpentTiles contains spentTileIdx ? " IS listed in feed spentshared" : " NOT listed in feed spentshared"), "orange");
+                    }
                 } else if (status == 0) {
                     rejectedCount += 1;
                     // [ResGap] telemetry (ADR 28): count EVERY gate (not just
@@ -1934,14 +1986,14 @@ void main() {
                             checkStop("emergency tub-probing for " + cap_first(elem));
                             if (STOP_REQUESTED) break;
                             LabyNode refreshTub = elemTubRetry[elem, ec];
-                            if (tubsSoakedThisRun contains refreshTub.name) continue;
+                            if (tubsSoakedThisRun contains (refreshTub.x + "," + refreshTub.y)) continue;
                             if (active_turns_for_tub_type(refreshTub.element) >= 10) continue; // this tub type already buffed
                             eProbes += 1;
                             print("  [Need More Res] Probing " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ") (needs res > " + targetPile.estReqRes + ")...", "orange");
                             int advBeforeProbe = my_adventures();
                             int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
                             int probeCost = advBeforeProbe - my_adventures();
-                            tubsSoakedThisRun[refreshTub.name] = true;
+                            tubsSoakedThisRun[refreshTub.x + "," + refreshTub.y] = true;
                             if (soakStatus == 2) {
                                 print("  [Tub Spent] " + refreshTub.name + " already used today (visit cost " + probeCost + " adventure(s)) - probing the next candidate. Evidence: " + LAST_SPENT_EVIDENCE, "orange");
                             } else if (soakStatus != 1) {
@@ -1967,7 +2019,7 @@ void main() {
                 print("  Summary: skipped " + rejectedCount + " pile(s) gated by " + cap_first(elem) + " resistance (live: " + get_live_resistance_levels(elem) + "). Gated piles are NOT spent - they remain available for future runs once your resistance is high enough.", "orange");
             }
             if (spentCount > 0) {
-                print("  Summary: " + spentCount + " pile(s) were already claimed today but the feed still listed them as unspent; they are now in today's visit ledger so future runs skip them automatically.", "orange");
+                print("  Summary: " + spentCount + " pile(s) were already claimed today but the feed still listed them as unspent; they are now in today's visit ledger so future runs skip them automatically." + ((spentSharedHits > 0) ? (" " + spentSharedHits + "/" + spentCount + " of them WERE already listed in the feed's spentshared key - the scan-time cross-check tested the wrong population (our own ledger locations), so a spentshared-membership merge filter is warranted.") : ""), "orange");
             }
             if (minedCount < farmTurns && my_adventures() > 0 && !STOP_REQUESTED && (spentCount + rejectedCount) > 0) {
                 // The element did NOT stop early and was NOT starved - its list
