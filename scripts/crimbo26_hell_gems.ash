@@ -644,6 +644,17 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
         print("[DEBUG] Fetched " + pagesFetched + " update batch(es) | Total POI tuples=" + rawRoomCount + " | Feed spent keys: spent=" + count(spentTiles) + " spentshared=" + count(sharedSpentTiles));
     }
 
+    // Tuple-level proto-kind distribution (before dedup/skips): shows whether
+    // the feed even CONTAINS tub tuples and under which proto kinds - the
+    // first place to look when the kept-tub count is tiny.
+    int[string] rawTupleKindCount;
+    foreach rti, rentry in rawRooms {
+        string[int] rparts = split_string(rentry, "\\|");
+        int rpid = to_int(rparts[1]);
+        string rkind = (protoKind contains rpid) ? protoKind[rpid] : "(no-proto)";
+        rawTupleKindCount[rkind] += 1;
+    }
+
     // Self-verifying cross-check (ALWAYS runs, not just in debug): recompute the
     // tile index of every location the visit ledger recorded as spent/mined/soaked
     // and test membership in the feed's spentshared list. 10+ samples with 70%+
@@ -699,21 +710,43 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
         }
     }
 
+    // Scan breakdown counters: every deduped tile the feed lists is accounted
+    // for by exactly one bucket, so a tiny tub pool is never again a mystery
+    // (the 2026-12-25 run scanned 4687 nodes but its retry pools held ~2 tubs
+    // per element with NO visibility into where the map's other tubs went).
+    int skipSpent = 0;
+    int skipHidden = 0;
+    int skipNoProto = 0;
+    int skipKind = 0;
+    int skipDetect = 0;
+    int detectFailSamples = 0;
+
     foreach tileIdx, entry in latestRoomByTile {
-        if (spentTiles contains tileIdx) continue;
-        if (hiddenTiles contains tileIdx) continue;
+        if (spentTiles contains tileIdx) { skipSpent += 1; continue; }
+        if (hiddenTiles contains tileIdx) { skipHidden += 1; continue; }
 
         string[int] parts = split_string(entry, "\\|");
         int pid = to_int(parts[1]);
         string title = parts[2];
 
-        if (!(protoKind contains pid)) continue;
+        if (!(protoKind contains pid)) { skipNoProto += 1; continue; }
         string kind = protoKind[pid];
-        if (kind != "trial" && kind != "hottub") continue;
+        if (kind != "trial" && kind != "hottub") { skipKind += 1; continue; }
 
         if (title == "" && (protoName contains pid)) title = protoName[pid];
         string elem = detect_element(to_lower_case(title));
-        if (elem == "") continue;
+        // Feed titles are not always POI-style ("A Cold Tub at (x, y)"): when
+        // the room title carries no element word, fall back to the proto's own
+        // name before giving up on the tub.
+        if (elem == "" && (protoName contains pid)) elem = detect_element(to_lower_case(protoName[pid]));
+        if (elem == "") {
+            skipDetect += 1;
+            if (debugMode && kind == "hottub" && detectFailSamples < 5) {
+                detectFailSamples += 1;
+                print("[DEBUG] hottub tuple failed element detection: pid=" + pid + " tile=" + tileIdx + " title=\"" + title + "\" proto=\"" + ((protoName contains pid) ? protoName[pid] : "?") + "\"", "orange");
+            }
+            continue;
+        }
 
         int x = (tileIdx % N) - C;
         int y = (tileIdx / N) - C;
@@ -746,6 +779,25 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
 
     if (ledgerSkipped > 0) {
         print("[Scan] Skipped " + ledgerSkipped + " location(s) already visited today (visit ledger).");
+    }
+
+    // Always-visible scan breakdown: where every feed POI went, and what the
+    // kept nodes actually are. A tiny tub pool must be explainable from this
+    // line alone - feed contents vs detection vs dedup vs daily-state skips.
+    string kindDump = "";
+    foreach tk, tv in rawTupleKindCount { kindDump += tk + "=" + tv + " "; }
+    print("[Scan] Feed tuples by proto kind: " + count(rawRooms) + " tuple(s): " + (kindDump == "" ? "(none)" : kindDump));
+    int pileKept = 0;
+    int[string] tubTypeKept;
+    foreach nbi, nbn in nodes {
+        if (nbn.category == "pile") pileKept += 1;
+        else tubTypeKept[nbn.element] += 1;
+    }
+    string tubDump = "";
+    foreach tubT, tubV in tubTypeKept { tubDump += tubT + "=" + tubV + " "; }
+    print("[Scan] Kept nodes: " + pileKept + " pile(s) + " + (nodeCount - pileKept) + " tub(s) [" + (tubDump == "" ? "(no tubs kept)" : tubDump) + "] | deduped-tile skips: spent=" + skipSpent + " hidden=" + skipHidden + " no-proto=" + skipNoProto + " wrong-kind=" + skipKind + " elem-undetected=" + skipDetect + " ledger=" + ledgerSkipped, (nodeCount - pileKept) < 10 ? "orange" : "blue");
+    if (debugMode && (nodeCount - pileKept) < 10) {
+        print("[DEBUG] Kept-tub count < 10: compare the feed tuple kind dump above (hottub=N) against this line - if the feed lists few/no hottub tuples, the updates feed does not surface the map's tubs and discovery needs a different source; if it lists many, the skip counters name the filter eating them.", "orange");
     }
 
     return nodes;
@@ -1273,6 +1325,16 @@ void main() {
     int[string] allocatedTurns;
     int remainingBudget = advBudget;
 
+    // Live resistance snapshot (gear + ACTIVE waters effects). The gear-only
+    // baseline (elemUnbuffedRes) SUBTRACTS active waters, so pricing soak
+    // needs and window math from it hides buffs that are already up: an
+    // element whose waters effect covers its top pile's requirement mines the
+    // far band with ZERO soak risk and must not be charged a phantom soak.
+    int[string] elemLiveRes;
+    foreach idx, elem in targetElems {
+        elemLiveRes[elem] = get_live_resistance_levels(elem);
+    }
+
     if (maximizeYield) {
         // Merged global value queue: every eligible pile across ALL target
         // elements is ranked by estimated payout (est req res x 2) and the
@@ -1331,8 +1393,8 @@ void main() {
                 LabyNode candidate = elemPiles[qElem, queue[q].pIdx];
                 int extraSoakCost = 0;
 
-                if (!tubCostPaid[qElem] && elemUnbuffedRes[qElem] < candidate.estReqRes) {
-                    int tempRes = elemUnbuffedRes[qElem];
+                if (!tubCostPaid[qElem] && elemLiveRes[qElem] < candidate.estReqRes) {
+                    int tempRes = elemLiveRes[qElem];
                     for (int t = 0; t < elemMatchingTubCount[qElem]; t++) {
                         if (tempRes >= candidate.estReqRes) break;
                         string tType = elemMatchingTubs[qElem, t].element;
@@ -1373,22 +1435,36 @@ void main() {
         }
     }
 
-    // Execute in planned-value order: a lopsided greedy allocation (one element
-    // taking the whole budget) would otherwise run LAST under optimize_element_order,
-    // letting earlier rollover elements burn every adventure before its static plan
-    // ever gets a turn. Ties keep the optimize_element_order buff-carryover chain.
+    // Execute in planned-value order, ZERO-RISK ELEMENTS FIRST: an element
+    // whose LIVE resistance (gear + active waters) already covers its top
+    // pile's requirement mines the far band with no tub dependency at all -
+    // guaranteed value that expires with its waters window, so it runs before
+    // tub-dependent elements that can forfeit everything to spent tubs. The
+    // 2026-12-25 run executed sleaze/hot first (both fully tub-dependent, both
+    // failed) while Acheron-backed cold (live 65) and spooky (live 58) - each
+    // able to mine ~120-gem far piles risk-free for ~99 turns - never ran.
+    // Within each group: allocation descending (a lopsided greedy allocation
+    // would otherwise run last under optimize_element_order, letting earlier
+    // rollover elements burn every adventure before its static plan gets a
+    // turn). Ties keep the optimize_element_order buff-carryover chain.
     int nElems = count(targetElems);
     string[int] execOrder;
     boolean[int] ordTaken;
     for (int ordIdx = 0; ordIdx < nElems; ordIdx++) {
         int ordBest = -1;
         int ordBestAlloc = -1;
+        boolean ordBestZero = false;
         for (int ordT = 0; ordT < nElems; ordT++) {
             if (ordTaken[ordT]) continue;
-            int allocHere = allocatedTurns[targetElems[ordT]];
-            if (allocHere > ordBestAlloc) {
-                ordBestAlloc = allocHere;
-                ordBest = ordT;
+            string eT = targetElems[ordT];
+            int allocHere = allocatedTurns[eT];
+            boolean zeroRisk = (allocHere > 0 && elemPileCounts[eT] > 0 && elemLiveRes[eT] >= elemPiles[eT, 0].estReqRes);
+            if (ordBest < 0) {
+                ordBest = ordT; ordBestAlloc = allocHere; ordBestZero = zeroRisk;
+            } else if (zeroRisk != ordBestZero) {
+                if (zeroRisk) { ordBest = ordT; ordBestAlloc = allocHere; ordBestZero = zeroRisk; }
+            } else if (allocHere > ordBestAlloc) {
+                ordBest = ordT; ordBestAlloc = allocHere;
             }
         }
         if (ordBest < 0) break;
@@ -1403,6 +1479,41 @@ void main() {
     simTubTurnsLeft["cold"]   = active_turns_for_tub_type("cold");
     simTubTurnsLeft["spooky"] = active_turns_for_tub_type("spooky");
     simTubTurnsLeft["hot"]    = active_turns_for_tub_type("hot");
+
+    // Fair-share pre-computation for elements whose ENTIRE buff window comes
+    // from existing waters uptime (live res already >= 51, no soak planned):
+    // co-claimants drawing uptime from the SAME effect share that window
+    // instead of the first element processed taking all of it. The 2026-12-25
+    // Acheron case: cold (live 65) and spooky (live 58) both drew from
+    // Acheron's 99t - first-come-all would strand whichever ran second at
+    // zero turns and waste the buff the user explicitly wanted prioritized.
+    int[string] elemUptimeShare;
+    foreach idx, elem in targetElems {
+        if (elemLiveRes[elem] < 51 || elemUnbuffedRes[elem] >= 51) continue;
+        int maxUp = 0;
+        string srcE = "";
+        for (int uk = 0; uk < count(TUB_TYPES); uk++) {
+            string uKey = TUB_TYPES[uk];
+            if (contains_text(TUB_GRANTS[uKey], elem) && simTubTurnsLeft[uKey] > 0) {
+                srcE += uKey + ",";
+                if (simTubTurnsLeft[uKey] > maxUp) maxUp = simTubTurnsLeft[uKey];
+            }
+        }
+        if (maxUp <= 0) continue;
+        int coCount = 1;
+        foreach idx2, elem2 in targetElems {
+            if (elem2 == elem || elemLiveRes[elem2] < 51 || elemUnbuffedRes[elem2] >= 51) continue;
+            boolean shared = false;
+            for (int uk2 = 0; uk2 < count(TUB_TYPES) && !shared; uk2++) {
+                string uKey2 = TUB_TYPES[uk2];
+                if (contains_text(TUB_GRANTS[uKey2], elem2) && simTubTurnsLeft[uKey2] > 0 && contains_text("," + srcE + ",", "," + uKey2 + ",")) shared = true;
+            }
+            if (shared) coCount += 1;
+        }
+        elemUptimeShare[elem] = maxUp / coCount;
+        if (elemUptimeShare[elem] < 1) elemUptimeShare[elem] = 1;
+        if (debugMode) print("  [DEBUG] " + cap_first(elem) + " uptime fair-share: window " + maxUp + "t shared by " + coCount + " co-claimant(s) -> " + elemUptimeShare[elem] + "t each", "blue");
+    }
 
     int[string] elemPlannedTubSoaks;
     string[string] elemTubSummary;
@@ -1438,7 +1549,10 @@ void main() {
         int soaksNeeded = 0;
         string summary = "";
 
-        int runningRes = elemUnbuffedRes[elem];
+        // Start from LIVE resistance (gear + active waters), not the
+        // gear-only baseline: an already-up waters effect counts toward the
+        // top pile's requirement, so no phantom soak is planned for it.
+        int runningRes = elemLiveRes[elem];
         for (int t = 0; t < tubCnt; t++) {
             LabyNode tubNode = elemMatchingTubs[elem, t];
             string tType = tubNode.element;
@@ -1471,11 +1585,17 @@ void main() {
         int buffWindow;
         if (elemUnbuffedRes[elem] >= 51) buffWindow = elemBudget;
         else buffWindow = (soaksNeeded > 0) ? 100 : maxExistingUptime;
+        // Fair-share cap: an element whose window comes entirely from EXISTING
+        // uptime (live res already >= 51, no soak planned) takes only its
+        // co-claimant-split share, so the plan AND the post-trim redistribution
+        // can never overclaim a shared window (cold absorbing freed turns past
+        // Acheron's 99t after spooky already claimed its share).
+        if (soaksNeeded == 0 && elemUptimeShare contains elem && elemUptimeShare[elem] < buffWindow) buffWindow = elemUptimeShare[elem];
         elemWindowRaw[elem] = buffWindow;
         elemExistingUptime[elem] = maxExistingUptime;
         elemPreTrimBudget[elem] = elemBudget;
         if (buffWindow < elemBudget) {
-            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Buff coverage is ~" + buffWindow + " turn(s) (" + soaksNeeded + " planned soak(s) reset their own type - they do not stack), so " + elemBudget + " turns cannot all be mined buffed - trimming to " + buffWindow + " turn(s).";
+            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Buff coverage is ~" + buffWindow + " turn(s) (" + soaksNeeded + " planned soak(s) reset their own type - they do not stack), so " + elemBudget + " turns cannot all be mined buffed - trimming to " + buffWindow + " turn(s)." + ((soaksNeeded == 0 && elemUptimeShare contains elem) ? " Fair share: existing waters uptime is split between co-claimant elements instead of first-come-all." : "");
             elemBudget = buffWindow;
             allocatedTurns[elem] = buffWindow;
         }
