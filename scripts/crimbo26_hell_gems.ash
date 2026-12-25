@@ -84,6 +84,12 @@ script "crimbo26_hell_gems.ash";
 // that are already done. Gated locations stay eligible, but their TRUE
 // resistance requirement is remembered and used instead of the distance
 // heuristic in later runs.
+//
+// Daily gem accumulator: the "_crimbo26GemsDayGems" property (same
+// underscore-daily convention) tracks the per-element gems THIS script has
+// earned across all runs since rollover. Every run's end prints both the
+// per-run rollup and a "Hell Gems Earned Today" block with the running
+// total. Manual reset if ever needed: set _crimbo26GemsDayGems = ''
 // ============================================================================
 
 record LabyNode {
@@ -357,6 +363,16 @@ void print_waters_health() {
 // requirement replaces the distance heuristic for estReqRes.
 // ============================================================================
 string LEDGER_PROP = "_crimbo26GemsLedger";
+
+// Daily gem accumulator (ADR 35): per-element totals of THIS script's runs
+// since the last rollover, format "elem=gems,elem=gems" (e.g.
+// "sleaze=3026,spooky=5522"). Same underscore-daily convention as the ledger
+// (KoLmafia Preferences.isDaily -> cleared by resetDailies at rollover), so
+// "today" means "since the last daily reset" and multi-run days accumulate.
+// Written ONCE at the end of every non-dry run (merged with the previous
+// value) and quieted via logPreferenceChangeFilter. Manual reset if ever
+// needed: set _crimbo26GemsDayGems = ''
+string DAYGEMS_PROP = "_crimbo26GemsDayGems";
 
 boolean ledgerExcluded(int x, int y) {
     string led = get_property(LEDGER_PROP);
@@ -1246,6 +1262,15 @@ void main() {
         logFilter = logFilter + LEDGER_PROP;
         set_property("logPreferenceChangeFilter", logFilter);
         print("Note: added " + LEDGER_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing every ledger write to the CLI.");
+    }
+    // The daily gem accumulator (ADR 35) is written once at the end of every
+    // non-dry run; same silence treatment so the single write does not echo
+    // over the run-end rollup.
+    if (!contains_text(logFilter, DAYGEMS_PROP)) {
+        if (logFilter != "") logFilter = logFilter + ",";
+        logFilter = logFilter + DAYGEMS_PROP;
+        set_property("logPreferenceChangeFilter", logFilter);
+        print("Note: added " + DAYGEMS_PROP + " to logPreferenceChangeFilter - KoLmafia will stop echoing the daily gem-total write to the CLI.");
     }
 
     // One-shot per-run overrides: "set crimbo26Gems_once = dryRun=true,adventures=50"
@@ -2471,15 +2496,94 @@ void main() {
     if (!dryRun) {
         int[string] endGems = snapshot_gem_inventory();
         int totalActualEarned = 0;
+        int[string] runEarned;
         print("=== Actual Hell Gems Earned This Run ===", "green");
         foreach idx, elem in targetElems {
             item gemIt = GEM_ITEM_MAP[elem];
             int earned = endGems[elem] - startGems[elem];
+            runEarned[elem] = earned;
             if (earned > 0) {
                 totalActualEarned += earned;
                 print("  " + cap_first(elem) + " (" + gemIt + "): +" + earned + " (Total in bag: " + endGems[elem] + ")");
             }
         }
         print("Total Actual Gems Earned: " + totalActualEarned, "green");
+
+        // Daily accumulator (ADR 35): merge this run's per-element bag deltas
+        // into a _-prefixed (KoLmafia daily, cleared by resetDailies at
+        // rollover) property, so a day with several script runs reports BOTH
+        // this run and the running total since the last reset. Scope: runs of
+        // THIS script only - gems earned manually between runs are invisible
+        // to it (the "Total in bag" lines stay the absolute truth). Manual
+        // reset if ever needed: set _crimbo26GemsDayGems = ''
+        string dayRaw = get_property(DAYGEMS_PROP);
+        int[string] dayPrev;
+        if (dayRaw != "") {
+            string[int] dayParts = split_string(dayRaw, ",");
+            foreach di, dpart in dayParts {
+                int dEq = index_of(dpart, "=");
+                if (dEq > 0) {
+                    string dElem = to_lower_case(substring(dpart, 0, dEq));
+                    if (dElem == "hot" || dElem == "cold" || dElem == "spooky" || dElem == "stench" || dElem == "sleaze") {
+                        dayPrev[dElem] = to_int(substring(dpart, dEq + 1));
+                    }
+                }
+            }
+        }
+        int[string] daySum;
+        boolean[string] elemSeen;
+        foreach idx, elem in targetElems {
+            elemSeen[elem] = true;
+            int prevHere = 0;
+            if (dayPrev contains elem) {
+                prevHere = dayPrev[elem];
+            }
+            daySum[elem] = runEarned[elem] + prevHere;
+        }
+        foreach di2, dElem2 in dayPrev {
+            if (!(elemSeen contains dElem2)) {
+                daySum[dElem2] = dayPrev[dElem2];
+            }
+        }
+        string dayOut = "";
+        int dayTotal = 0;
+        print("=== Hell Gems Earned Today (this script, all runs since rollover) ===", "green");
+        string[int] reportOrder;
+        reportOrder[0] = "hot";
+        reportOrder[1] = "cold";
+        reportOrder[2] = "spooky";
+        reportOrder[3] = "stench";
+        reportOrder[4] = "sleaze";
+        for (int ri = 0; ri < count(reportOrder); ri++) {
+            string rE = reportOrder[ri];
+            int sumHere = 0;
+            if (daySum contains rE) {
+                sumHere = daySum[rE];
+            }
+            if (sumHere <= 0) {
+                continue;
+            }
+            dayTotal += sumHere;
+            if (dayOut != "") {
+                dayOut = dayOut + ",";
+            }
+            dayOut = dayOut + rE + "=" + sumHere;
+            int runHere = 0;
+            if (runEarned contains rE) {
+                runHere = runEarned[rE];
+            }
+            string runNote;
+            if (runHere > 0) {
+                runNote = " (this run +" + runHere + ")";
+            } else {
+                runNote = " (0 this run)";
+            }
+            print("  " + cap_first(rE) + " (" + GEM_ITEM_MAP[rE] + "): +" + sumHere + " today" + runNote + " (Total in bag: " + endGems[rE] + ")");
+        }
+        if (dayRaw == "") {
+            print("  (First run of the day - today's total equals this run's.)", "blue");
+        }
+        print("Total Gems Earned Today: " + dayTotal + " (this run: " + totalActualEarned + ")", "green");
+        set_property(DAYGEMS_PROP, dayOut);
     }
 }
