@@ -58,14 +58,19 @@ script "crimbo26_hell_gems.ash";
 //                                          crimbo26Gems_once sweepFloor= override
 //                                          work too; same precedence as
 //                                          minGemsPerTurn.
-//   set crimbo26Gems_resBuff = false     +3 resistance-buff band for the
-//                                          leftover sweep (ADR 34 / ADR 29):
+//   set crimbo26Gems_resBuff = false     +3 resistance-buff band for gate
+//                                          recovery AND the leftover sweep
+//                                          (ADR 34 / ADR 36 / ADR 29):
 //                                          Astral Shell (+1 all) and Elemental
 //                                          Saucesphere (+2 all), 10 MP each,
-//                                          cast on lapse at 0 adventure cost.
+//                                          cast at 0 adventure cost when a
+//                                          gate's true-req gap is inside +3
+//                                          or on lapse.
 //                                          DEFAULT: true (the 2026-12-25
 //                                          fifth run's [ResGap] data proved
-//                                          the band worth ~7444 est gems).
+//                                          the band worth ~7444 est gems;
+//                                          2026-12-26's req-51 gate cluster
+//                                          was a +1 gap this band covers).
 //                                          Daily key _crimbo26Gems_resBuff
 //                                          and a crimbo26Gems_once resBuff=
 //                                          override work too; same precedence.
@@ -228,6 +233,14 @@ int RUN_RESBUFF_MINES = 0;
 // trusted - the 2026-12-25 run found every granting tub spent on a fresh
 // ledger day and the log alone could not prove the page text.
 string LAST_SPENT_EVIDENCE = "";
+
+// ADR 36: the TRUE requirement that claim_poi's gate branch parsed from the
+// page's "(requires N ...)" text. The walk's gate recovery uses it instead
+// of the est-req heuristic: 2026-12-26's eight sleaze gates all had est
+// 36-37 (true-req scatter +14..+15) but true req 51, so an est-based
+// needRes (37-38) judged live 50 as "already enough" and the emergency tub
+// probe broke out without probing a single candidate.
+int LAST_GATE_REQ = 0;
 
 // Ledger size at scan time (ADR 30): lets the [Tub Anomaly] line tell tubs
 // already soaked earlier today by this script (normal) apart from every tub
@@ -559,10 +572,13 @@ int get_planned_build_resistance(string elem) {
 // are unverified, and post-cast delta verification covers every
 // missing-prerequisite case uniformly.
 //
-// Scope: sweep-only for now. The element loop's own gates pull the tub
-// lever (+21, a different tool), and the 2026-12-25 fifth run's [ResGap]
-// showed element gates 0 vs sweep skips 272. Extend to the gate path if a
-// future run's RUN_RES_GATE_WITHIN3 shows element gates inside the +3.
+// Scope: ADR 36 extended it from sweep-only to the element walk's GATE path.
+// The 2026-12-26 run's eight sleaze gates were ALL +1 true-req gaps (live 50
+// vs true 51) while the est-based telemetry scored them "reachable" (est
+// 36-38) and the sweep-only scope never fired on the walk. ADR 34's
+// condition ("extend to the gate path if a future run's RUN_RES_GATE_WITHIN3
+// shows element gates inside the +3") is now met: the gate path casts on
+// demand, the sweep keeps its lapse-upkeep role.
 void ensureResBuffs() {
     if (!RES_BUFF_ENABLED) return;
     // --- Astral Shell: +1 to all elements, 10 MP ---
@@ -1103,6 +1119,9 @@ int claim_poi(string url, string label, boolean debugMode, int x, int y, string 
             if (count(reqParts) > 0 && is_integer(reqParts[0])) gateReq = to_int(reqParts[0]);
             if (count(reqParts) >= 2) reqElem = to_lower_case(reqParts[1]);
         }
+        // ADR 36: expose the parsed TRUE req to the caller's gate recovery
+        // (0 when the page text carried no parseable number).
+        LAST_GATE_REQ = gateReq;
         ledgerRecord(x, y, "gated", (gateReq > 0) ? to_string(gateReq) : "");
         if (debugMode) {
             // ADR 34 visibility: position + a live read of the gating element
@@ -1422,7 +1441,7 @@ void main() {
     string resBuffKnobState;
     if (RES_BUFF_ENABLED) resBuffKnobState = "ON";
     else resBuffKnobState = "OFF";
-    print("[ResBuff] knob = " + resBuffKnobState + " (ADR 34): the sweep casts Astral Shell (+1 all) and Elemental Saucesphere (+2 all), 10 MP each, when they lapse - 0 adventure cost. To disable: set _crimbo26Gems_resBuff = false.", "blue");
+    print("[ResBuff] knob = " + resBuffKnobState + " (ADR 34/36): gate recovery and the sweep cast Astral Shell (+1 all) and Elemental Saucesphere (+2 all), 10 MP each - 0 adventure cost - when a gate's true-req gap is inside +3, or on lapse. To disable: set _crimbo26Gems_resBuff = false.", "blue");
     // Stable strategy preferences stay persistent: if you set them once, you
     // mean it; resetting them daily would destroy deliberate configuration.
     boolean doubleDipTubs = (get_property("crimbo26Gems_doubleDipTubs") == "") ? true : to_boolean(get_property("crimbo26Gems_doubleDipTubs"));
@@ -2006,7 +2025,35 @@ void main() {
             print("  [Live] " + cap_first(elem) + " Resistance before tub soaks: " + resBaseline + " (plan assumes up to " + elemTotalRes[elem] + ")", "blue");
 
             boolean buffLanded = (tubTurns <= 0);
-            for (int sIdx = 0; sIdx < tubTurns && !buffLanded; sIdx++) {
+            // ADR 36: the loop condition used to be "sIdx < tubTurns &&
+            // !buffLanded", and the first landed soak set buffLanded = true,
+            // which ended the ENTIRE probe sequence after ONE dip. When the
+            // plan schedules a double dip (two granting TYPES - e.g. a Cold
+            // Tub (Waters of Lethe: stench+sleaze) and a Spooky Tub (Waters
+            // of Styx: sleaze+cold) both grant sleaze through DIFFERENT
+            // waters effects, so their bonuses STACK), and the first dip
+            // lands below the plan's top-pile requirement, the second dip is
+            // exactly what closes the gap. 2026-12-26 field run: Styx landed
+            // sleaze 29->50, the top pile needed 51, the loop ended after
+            // the first dip, and ~8 req-51 piles (~600 est gems, the
+            // (363-379, 405-443) cluster) gated instead of the Lethe dip
+            // lifting live resistance past 51. The slot guard below skips the
+            // second dip only when it cannot pay.
+            for (int sIdx = 0; sIdx < tubTurns; sIdx++) {
+                if (sIdx > 0 && buffLanded) {
+                    // A dip already landed. A further slot runs only when the
+                    // second dip can still PAY: double-dip knob on AND live
+                    // resistance still below the plan's top-pile requirement.
+                    int liveForDip = get_live_resistance_levels(elem);
+                    string dipWhy;
+                    if (!doubleDipTubs) dipWhy = "double-dip knob is OFF";
+                    else dipWhy = "live res already covers the plan";
+                    if (!doubleDipTubs || liveForDip >= topReqRes) {
+                        print("  [Double-Dip] First soak landed (live " + cap_first(elem) + " res " + liveForDip + " vs top-pile req ~" + topReqRes + ") - " + dipWhy + "; skipping the 2nd soak slot instead of spending an adventure on it.", "blue");
+                        break;
+                    }
+                    print("  [Double-Dip] First soak landed at " + liveForDip + " but the plan's top pile needs ~" + topReqRes + " - probing for a 2nd granting tub TYPE so the waters bonuses stack (same-type soaks only refresh uptime, they do not add resistance).", "orange");
+                }
                 // Probe EVERY tub that grants this element's resistance until one
                 // soak actually lands. A spent or failed tub is recorded in the
                 // ledger and we move to the next candidate instead of giving up
@@ -2060,7 +2107,15 @@ void main() {
                     }
                     print("  [Tub Fail] " + soakTub.name + " returned status " + soakStatus + " (visit cost " + probeCost + " adventure(s)) with no effect/res change - probing the next candidate.", "red");
                 }
-                if (slotLanded) buffLanded = true;
+                if (slotLanded) {
+                    buffLanded = true;
+                } else if (sIdx > 0 && buffLanded) {
+                    // The 2nd-dip slot found nothing landable (pool exhausted
+                    // or every candidate spent); the first dip is active - stop
+                    // here instead of burning more slots on a dead pool.
+                    print("  [Double-Dip] No 2nd granting tub landed (pool exhausted or all spent) - continuing on the first dip's bonus alone; piles above live resistance stay gated and eligible for future runs.", "orange");
+                    break;
+                }
             }
 
             int realRes = get_live_resistance_levels(elem);
@@ -2151,32 +2206,74 @@ void main() {
                     }
                 } else if (status == 0) {
                     rejectedCount += 1;
-                    // [ResGap] telemetry (ADR 28): count EVERY gate (not just
-                    // the first 3 that print) and flag the ones whose est gap
-                    // sits inside the +3 that Astral Shell (+1) and Elemental
-                    // Saucesphere (+2) cover at zero adventure cost.
+                    // [ResGap] telemetry (ADR 28; ADR 36 true-req amendment):
+                    // count EVERY gate (not just the first 3 that print) and
+                    // flag the ones whose gap sits inside the +3 that Astral
+                    // Shell (+1) and Elemental Saucesphere (+2) cover at zero
+                    // adventure cost. ADR 36: the gap is measured against the
+                    // TRUE requirement claim_poi parsed from the page
+                    // (LAST_GATE_REQ), not the est heuristic - 2026-12-26's
+                    // eight sleaze gates ALL had est 36-37 (est gap NEGATIVE
+                    // vs live 50, telemetry invisible) but true req 51 (true
+                    // gap +1, exactly inside the resBuff band).
                     RUN_RES_GATE_TOTAL += 1;
                     int liveAtGate = get_live_resistance_levels(elem);
+                    int trueReq = (LAST_GATE_REQ > 0) ? LAST_GATE_REQ : targetPile.estReqRes;
+                    int trueGap = trueReq - liveAtGate;
                     int estGap = targetPile.estReqRes - liveAtGate;
                     int gateGems = estimate_payout_gems(targetPile.dist);
-                    if (estGap > 0 && estGap <= 3) {
+                    if (trueGap > 0 && trueGap <= 3) {
                         RUN_RES_GATE_WITHIN3 += 1;
                         RUN_RES_GATE_GEMS_WITHIN3 += gateGems;
                     }
                     if (rejectedCount <= 3) {
                         string gapNote;
-                        if (estGap > 0 && estGap <= 3) {
-                            gapNote = "est gap +" + estGap + " - inside +3 (Astral Shell + Elemental Saucesphere)";
-                        } else if (estGap > 3) {
-                            gapNote = "est gap +" + estGap + " - beyond +3 skill reach";
+                        if (trueGap > 0 && trueGap <= 3) {
+                            gapNote = "true-req gap +" + trueGap + " - inside +3 (Astral Shell + Elemental Saucesphere)";
+                        } else if (trueGap > 3) {
+                            gapNote = "true-req gap +" + trueGap + " - beyond +3 skill reach";
                         } else {
-                            gapNote = "est said reachable (" + targetPile.estReqRes + ") - true-req scatter";
+                            gapNote = "true req " + trueReq + " <= live " + liveAtGate + " - MISMATCH, page disabled anyway";
                         }
-                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + liveAtGate + " (est. value ~" + gateGems + " gems; " + gapNote + ").", "orange");
+                        print("  [Gate] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") needs more " + cap_first(elem) + " resistance than your live " + liveAtGate + " (est. value ~" + gateGems + " gems; est " + targetPile.estReqRes + "; " + gapNote + ").", "orange");
                     }
-                    if (!emergencyTubTried && elemTubRetryCount[elem] > 0 && my_adventures() > 1) {
+                    // ADR 36 gate recovery, in cost order: (A) the +3 skill
+                    // band at ZERO adventures when the TRUE gap is inside it,
+                    // then (B) the one-shot emergency tub probe at one
+                    // adventure with a TRUE-req needRes. The 2026-12-26 run's
+                    // eight gates were ALL +1 true-req gaps (live 50 vs true
+                    // 51) that the est-only telemetry scored "reachable".
+                    boolean gateRecovered = false;
+                    if (trueGap > 0 && trueGap <= 3 && RES_BUFF_ENABLED) {
+                        print("  [ResBuff] Gate recovery: true req " + trueReq + " vs live " + liveAtGate + " (gap +" + trueGap + " is inside the +3 band) - casting Astral Shell + Elemental Saucesphere (0 adventures)...", "orange");
+                        ensureResBuffs();
+                        int liveAfterBuff = get_live_resistance_levels(elem);
+                        if (liveAfterBuff >= trueReq) {
+                            print("  [ResBuff] Live after casting: " + liveAfterBuff + " - gap closed, retrying the pile...", "orange");
+                            int gemsBeforeRetry = item_amount(GEM_ITEM_MAP[elem]);
+                            int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
+                            if (retryStatus == 1) {
+                                minedCount += 1;
+                                int gainedRetry = item_amount(GEM_ITEM_MAP[elem]) - gemsBeforeRetry;
+                                RUN_ACTUAL_GEMS[elem] += gainedRetry;
+                                RUN_ACTUAL_COUNT[elem] += 1;
+                                print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") (+" + gainedRetry + " gems) [gate recovered via +3 resBuff]", "green");
+                                gateRecovered = true;
+                            } else {
+                                print("  [ResBuff] Retry after casting returned status " + retryStatus + " - pile still not mineable (game check stricter than the page text?).", "orange");
+                            }
+                        } else {
+                            print("  [ResBuff] Live after casting: " + liveAfterBuff + " - still short of true req " + trueReq + " (cast failed? MP? prerequisites?).", "orange");
+                        }
+                    }
+                    if (!gateRecovered && !emergencyTubTried && elemTubRetryCount[elem] > 0 && my_adventures() > 1 && trueGap > 0) {
                         emergencyTubTried = true;
-                        int needRes = targetPile.estReqRes + 1;
+                        // ADR 36: needRes is built on the TRUE req, not
+                        // estReqRes + 1. The est heuristic under-read by 14-15
+                        // on 2026-12-26 (est 36-37 vs true 51), so est+1
+                        // judged live 50 as "already enough" and the probe
+                        // loop broke out without probing a single candidate.
+                        int needRes = trueReq + 1;
                         int eProbes = 0;
                         for (int ec = 0; ec < elemTubRetryCount[elem]; ec++) {
                             if (get_live_resistance_levels(elem) >= needRes) break;
@@ -2187,7 +2284,7 @@ void main() {
                             if (tubsSoakedThisRun contains (refreshTub.x + "," + refreshTub.y)) continue;
                             if (active_turns_for_tub_type(refreshTub.element) >= 10) continue; // this tub type already buffed
                             eProbes += 1;
-                            print("  [Need More Res] Probing " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ") (needs res > " + targetPile.estReqRes + ")...", "orange");
+                            print("  [Need More Res] Probing " + refreshTub.name + " at (" + refreshTub.x + ", " + refreshTub.y + ") (true req " + trueReq + ", need live > " + needRes + ")...", "orange");
                             int advBeforeProbe = my_adventures();
                             int soakStatus = claim_poi(refreshTub.actionUrl, refreshTub.name, debugMode, refreshTub.x, refreshTub.y, "tub");
                             int probeCost = advBeforeProbe - my_adventures();
@@ -2198,14 +2295,25 @@ void main() {
                                 print("  [Tub Fail] Soaking " + refreshTub.name + " returned status " + soakStatus + " (visit cost " + probeCost + " adventure(s)) - probing the next candidate.", "red");
                             }
                         }
-                        print("  [Live] New " + cap_first(elem) + " Resistance Levels after tub probe(s): " + get_live_resistance_levels(elem), "blue");
-                        int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
-                        if (retryStatus == 1) {
-                            minedCount += 1;
-                            print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ")");
+                        int liveAfterProbe = get_live_resistance_levels(elem);
+                        print("  [Live] New " + cap_first(elem) + " Resistance Levels after " + eProbes + " emergency tub probe(s): " + liveAfterProbe + " (need > " + needRes + ")", "blue");
+                        if (liveAfterProbe >= needRes) {
+                            int gemsBeforeRetry = item_amount(GEM_ITEM_MAP[elem]);
+                            int retryStatus = claim_poi(targetPile.actionUrl, targetPile.name, debugMode, targetPile.x, targetPile.y, "pile");
+                            if (retryStatus == 1) {
+                                minedCount += 1;
+                                int gainedRetry = item_amount(GEM_ITEM_MAP[elem]) - gemsBeforeRetry;
+                                RUN_ACTUAL_GEMS[elem] += gainedRetry;
+                                RUN_ACTUAL_COUNT[elem] += 1;
+                                print("  [" + minedCount + "/" + farmTurns + "] Mined " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") (+" + gainedRetry + " gems) [gate recovered via emergency tub]", "green");
+                                gateRecovered = true;
+                            } else {
+                                print("  [Need More Res] Retry returned status " + retryStatus + " - pile still not mineable at live " + liveAfterProbe + ".", "orange");
+                            }
                         }
-                    } else if (debugMode) {
-                        print("  [Skip] " + targetPile.name + " at (" + targetPile.x + ", " + targetPile.y + ") requires more resistance than current (" + get_live_resistance_levels(elem) + ").", "orange");
+                    }
+                    if (!gateRecovered) {
+                        print("  [Gate] verdict: (" + targetPile.x + ", " + targetPile.y + ") still gated - live " + get_live_resistance_levels(elem) + " vs true req " + trueReq + ((trueGap > 3) ? " (gap beyond +3 skill reach)" : "") + ". Recorded in the ledger as gated; the plan re-runs with the true req next time.", "orange");
                     }
                 }
             }
