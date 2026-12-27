@@ -2540,9 +2540,9 @@ void main() {
             }
             daySum[elem] = runEarned[elem] + prevHere;
         }
-        foreach di2, dElem2 in dayPrev {
+        foreach dElem2, dVal2 in dayPrev {
             if (!(elemSeen contains dElem2)) {
-                daySum[dElem2] = dayPrev[dElem2];
+                daySum[dElem2] = dVal2;
             }
         }
         string dayOut = "";
