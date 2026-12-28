@@ -2518,6 +2518,23 @@ void main() {
                     }
                 } else if (sweepStatus == 0) {
                     sweepGated += 1; // true requirement recorded in the ledger, 0 adv cost
+                    // ADR 36 audit trail: the sweep used to count these SILENTLY,
+                    // so a run could end with "N gated" and zero evidence (the
+                    // 2026-12-27 run: 26 sweep gates, no output). The sweep only
+                    // visits a candidate when estReqRes <= sLive (buff-inclusive),
+                    // so a gate here means the TRUE req parsed from the page
+                    // (LAST_GATE_REQ, published unconditionally by claim_poi's
+                    // gate branch - 0 when the page text carried no parseable
+                    // number) beat the read - UNLESS the page req is <= sLive,
+                    // which is the MISMATCH case (live >= req yet the page
+                    // disabled anyway): the strict-greater evidence ADR 26/30
+                    // deferred to the field, collected at 0 adventure cost.
+                    // claim_poi's own MISMATCH note is debug-only; this is
+                    // always-on, first 3 only, mirroring the walk's [Gate] lines.
+                    if (sweepGated <= 3) {
+                        int gateTrueReq = (LAST_GATE_REQ > 0) ? LAST_GATE_REQ : cand.estReqRes;
+                        print("  [Sweep Gate] " + cand.name + " at (" + cand.x + ", " + cand.y + ") gated on arrival - page true req " + gateTrueReq + " vs buff-inclusive live " + sLive + " (est " + cand.estReqRes + ")" + ((LAST_GATE_REQ > 0 && LAST_GATE_REQ <= sLive) ? " - MISMATCH: live >= req yet the page disabled (strict-greater check evidence)" : " - est under-read the true req; 0-adv ledger record, stays eligible for future runs") + ".", "orange");
+                    }
                 }
             }
             string sweepSkipNote = "";
@@ -2577,22 +2594,37 @@ void main() {
     }
 
     if (!dryRun) {
-        // [ResGap] line (ADR 28, reworded by ADR 34): how much value sat
-        // behind a resistance gap <= +3 - the band Astral Shell (+1) and
-        // Elemental Saucesphere (+2) cover at zero adventure cost. The
-        // 2026-12-25 fifth run proved that share (95 events ~= 7444 est
-        // gems), so ADR 34 added the gap-filling casts behind the
-        // crimbo26Gems_resBuff knob (default ON). A within-+3 count above
-        // zero now means the knob was off, a prerequisite was missing, or
-        // MP ran short - the [ResBuff] lines say which.
+        // [ResGap] line (ADR 28, reworded by ADR 34, amended by ADR 36): the
+        // two within-+3 counters measure DIFFERENT things and must not be
+        // conflated. The walk counts gates by TRUE req vs live (the page's own
+        // "requires N" text, published as LAST_GATE_REQ). The sweep skips are
+        // EST-based against the BUFF-INCLUSIVE live read (ensureResBuffs runs
+        // before the read, ADR 34), so once casts have landed a within-+3
+        // sweep skip is BEYOND the cast band - est under-reads true req by
+        // 14-15 - i.e. tub territory, the same distinction the sweep summary
+        // line draws. The old single "est gap <= +3 ... knob was off / MP ran
+        // short" sentence contradicted that summary whenever casts landed
+        // (2026-12-27 run: "134 within +3 ... the knob was off" with the knob
+        // ON and 5 casts landed).
         int resGapAll = RUN_RES_GATE_TOTAL + RUN_SWEEP_SKIP_TOTAL;
         int resGapWithin3 = RUN_RES_GATE_WITHIN3 + RUN_SWEEP_SKIP_WITHIN3;
-        int resGapGems3 = RUN_RES_GATE_GEMS_WITHIN3 + RUN_SWEEP_SKIP_GEMS_WITHIN3;
         string resGapLine;
         if (resGapAll == 0) {
             resGapLine = "[ResGap] No resistance-binding gates or skips this run - live resistance never capped the walk, so skill res buffs (Astral Shell +1, Elemental Saucesphere +2) would have added nothing.";
         } else {
-            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + ", sweep skips " + RUN_SWEEP_SKIP_TOTAL + "); " + resGapWithin3 + " had an est gap <= +3 - the band Astral Shell (+1) + Elemental Saucesphere (+2) covers at 0 adventure cost - ~" + resGapGems3 + " est gems. Casting now lives behind crimbo26Gems_resBuff (ADR 34, default ON): a within-+3 count above zero means the knob was off, a prerequisite was missing, or MP ran short during the sweep.";
+            string resGapClause = "";
+            if (RUN_RES_GATE_WITHIN3 > 0) {
+                resGapClause += RUN_RES_GATE_WITHIN3 + " element gate(s) had a TRUE-req gap <= +3 - the walk's resBuff ladder casts + retries those at 0 adventures";
+            }
+            if (RUN_SWEEP_SKIP_WITHIN3 > 0) {
+                if (resGapClause != "") resGapClause += "; ";
+                if (RUN_RESBUFF_CASTS > 0) {
+                    resGapClause += RUN_SWEEP_SKIP_WITHIN3 + " sweep skip(s) sat within +3 of the BUFF-INCLUSIVE live read - casts already landed, so that is BEYOND the cast band (est under-reads true req by 14-15): tub territory, not cast territory";
+                } else {
+                    resGapClause += RUN_SWEEP_SKIP_WITHIN3 + " sweep skip(s) sat inside the +3 band but no cast ever landed on them (~" + RUN_SWEEP_SKIP_GEMS_WITHIN3 + " est gems) - the knob was off, a prerequisite was missing, or MP ran short; the [ResBuff] lines say which";
+                }
+            }
+            resGapLine = "[ResGap] Resistance-binding events: " + resGapAll + " (element gates " + RUN_RES_GATE_TOTAL + " counted by TRUE req; sweep skips " + RUN_SWEEP_SKIP_TOTAL + " counted by est vs buff-inclusive live)" + ((resGapClause != "") ? "; " + resGapClause : "") + ".";
         }
         if (resGapWithin3 > 0) {
             print(resGapLine, "orange");
