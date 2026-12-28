@@ -14,6 +14,11 @@
 #   5. maximize( call sites == 4  (get_unbuffed + get_planned_build simulate
 #                                  x2, per-element equip block, sweep guard)
 #   6. no unterminated string literals, no negative paren depth
+#   7. map value-type vs assigned literals (the 2026-12-27 ELEM_PAYOUT_OFFSET
+#      ship declared string[string] but assigned int literals, so every lookup
+#      yielded a string and "g += MAP[elem]" failed to compile with "Cannot
+#      store string in g of type int" - the static gate cannot type-check, but
+#      literal-vs-declaration mismatches are mechanically catchable)
 
 param([string]$Path = (Join-Path $PSScriptRoot '..\scripts\crimbo26_hell_gems.ash'))
 
@@ -56,6 +61,26 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
     $maximizeSites += ([regex]::Matches($codeText, 'maximize\s*\(')).Count
 }
 
+# 7. map value-type vs assigned literals (declaration regex captures the
+#    VALUE type; every literal assignment to that map must agree with it)
+$mapDecls = @{}
+for ($i = 0; $i -lt $lines.Count; $i++) {
+    $m = [regex]::Match($lines[$i], '^\s*(int|string|float|boolean|item|effect|loc|monster|player|skill|familiar)\[(int|string)\]\s+([A-Za-z_][A-Za-z0-9_]*)\s*;')
+    if ($m.Success) { $mapDecls[$m.Groups[3].Value] = $m.Groups[1].Value }
+}
+$mapMismatch = @()
+for ($i = 0; $i -lt $lines.Count; $i++) {
+    foreach ($name in $mapDecls.Keys) {
+        $vt = $mapDecls[$name]
+        if ($lines[$i] -match ('(^|[^A-Za-z0-9_])' + [regex]::Escape($name) + '\s*\[[^\]]*\]\s*=\s*-?\d+\s*;')) {
+            if ($vt -ne 'int' -and $vt -ne 'float') { $mapMismatch += ('line ' + ($i + 1) + ': ' + $name + ' is ' + $vt + '[] but gets an int literal') }
+        }
+        if ($lines[$i] -match ('(^|[^A-Za-z0-9_])' + [regex]::Escape($name) + '\s*\[[^\]]*\]\s*=\s*"')) {
+            if ($vt -ne 'string') { $mapMismatch += ('line ' + ($i + 1) + ': ' + $name + ' is ' + $vt + '[] but gets a string literal') }
+        }
+    }
+}
+
 $fail = $false
 function Report([string]$name, [bool]$ok, [string]$detail) {
     if ($ok) { Write-Output ('PASS  ' + $name + '  ' + $detail) }
@@ -68,6 +93,7 @@ Report 'anomalies' ($anomalies.Count -eq 0) ($(if ($anomalies.Count -eq 0) { 'no
 Report 'one-arg group(' ($oneArgGroup.Count -eq 0) ($(if ($oneArgGroup.Count -eq 0) { 'none' } else { $oneArgGroup -join ', ' }))
 Report 'code-level estReqRes * 2' ($estReqResHits.Count -eq 0) ($(if ($estReqResHits.Count -eq 0) { 'none (comments excluded)' } else { $estReqResHits -join ', ' }))
 Report 'maximize( sites' ($maximizeSites -eq 4) ('= ' + $maximizeSites + ' (expect 4)')
+Report 'map value-type vs literals' ($mapMismatch.Count -eq 0) ($(if ($mapMismatch.Count -eq 0) { 'none' } else { $mapMismatch -join ' | ' }))
 
 if ($fail) { Write-Output 'GATE FAILED - do not commit.'; exit 1 }
 Write-Output 'GATE PASSED.'

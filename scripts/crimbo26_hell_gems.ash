@@ -486,7 +486,7 @@ int estimate_required_res(int dist) {
 // identical M and identical Euclidean/Chebyshev) is per-pile/per-spawn-group
 // randomness the user suspected: no position-derived metric separates it, so
 // it stays unpriced and disclosed, not chased.
-string[string] ELEM_PAYOUT_OFFSET;
+int[string] ELEM_PAYOUT_OFFSET;
 ELEM_PAYOUT_OFFSET["hot"] = 15;
 ELEM_PAYOUT_OFFSET["cold"] = 3;
 ELEM_PAYOUT_OFFSET["spooky"] = 2;
