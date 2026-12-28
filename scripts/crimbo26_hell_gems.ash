@@ -475,7 +475,25 @@ int estimate_required_res(int dist) {
 // title-detection vocabulary - no source publishes a per-pile value, so the
 // mean-curve + floor margin bet remains the honest model. Used for VALUE
 // only; estReqRes stays the resistance-requirement heuristic.
-int estimate_payout_gems(int dist) {
+// ELEMENT OFFSETS (ADR 39, fitted to run 7's ~131 in-band anchors at matched
+// M 549-603, where per-element band means are tight and FLAT in M): hot 72.3
+// (n=7, range 72-74), stench 49.7 (n=30, 46-52), sleaze 43.4 (n=16, 42-52),
+// cold 59.8 (n=9, bimodal), spooky 59.0 (n=69, cluster spread 40-102) vs a
+// base curve of ~57 at band mid - hence hot +15, cold +3, spooky +2, stench
+// 0, sleaze -14. At floor 50 this REFUSES sleaze's 42-52 band (est 36-48)
+// instead of mining it at avg 44, and admits hot's 72-74 band with an honest
+// est (65-79). Within-element cluster variance (spooky 40-44 vs 84-102 at
+// identical M and identical Euclidean/Chebyshev) is per-pile/per-spawn-group
+// randomness the user suspected: no position-derived metric separates it, so
+// it stays unpriced and disclosed, not chased.
+string[string] ELEM_PAYOUT_OFFSET;
+ELEM_PAYOUT_OFFSET["hot"] = 15;
+ELEM_PAYOUT_OFFSET["cold"] = 3;
+ELEM_PAYOUT_OFFSET["spooky"] = 2;
+ELEM_PAYOUT_OFFSET["stench"] = 0;
+ELEM_PAYOUT_OFFSET["sleaze"] = -14;
+
+int estimate_payout_gems(int dist, string elem) {
     int g = 18;
     if (dist > 380) {
         g = 18 + (((dist - 380) * 19) / 100);
@@ -484,6 +502,7 @@ int estimate_payout_gems(int dist) {
             if (dist > 700) g = 98;
         }
     }
+    if (ELEM_PAYOUT_OFFSET contains elem) g += ELEM_PAYOUT_OFFSET[elem];
     return g;
 }
 
@@ -1030,7 +1049,7 @@ LabyNode[int] get_sorted_eligible_piles(LabyNode[int] nodes, string elem, int ma
 
     foreach i, n in nodes {
         if (n.category == "pile" && n.element == elem) {
-            if (n.estReqRes <= maxRes && (estimate_payout_gems(n.dist) >= minGemsPerTurn)) {
+            if (n.estReqRes <= maxRes && (estimate_payout_gems(n.dist, elem) >= minGemsPerTurn)) {
                 eligible[eligCount] = n;
                 eligCount += 1;
             } else if (n.estReqRes <= maxRes) {
@@ -1442,7 +1461,7 @@ void main() {
     } else {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond, plus per-element offsets (ADR 39): hot +15, cold +3, spooky +2, stench 0, sleaze -14 (run 7 in-band means) - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
     // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
     // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
     // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
@@ -2002,10 +2021,10 @@ void main() {
         if (farmTurns > elemPileCounts[elem]) farmTurns = elemPileCounts[elem];
 
         int estElemYield = 0;
-        int topYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, 0].dist) : 0;
-        int bottomYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0;
+        int topYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, 0].dist, elem) : 0;
+        int bottomYield = (farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist, elem) : 0;
         for (int p = 0; p < farmTurns; p++) {
-            estElemYield += estimate_payout_gems(elemPiles[elem, p].dist);
+            estElemYield += estimate_payout_gems(elemPiles[elem, p].dist, elem);
         }
         int topReqRes = (farmTurns > 0) ? elemPiles[elem, 0].estReqRes : 0;
         totalEstimatedGems += estElemYield;
@@ -2039,7 +2058,7 @@ void main() {
         }
         print("  Projected Yield for " + elem + ": ~" + estElemYield + " gems across " + farmTurns + " distinct piles.");
         if (ELEM_BELOW_FLOOR contains elem && ELEM_BELOW_FLOOR[elem] > 0) {
-            print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor); budget/buff-window left " + ((elemPileCounts[elem] > farmTurns) ? (elemPileCounts[elem] - farmTurns) : 0) + " above-floor pile(s) unmined as well. Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine the below-floor ones anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
+            print("  [Marginal] Floor minGemsPerTurn = " + minGemsPerTurn + " left " + ELEM_BELOW_FLOOR[elem] + " eligible pile(s) unmined (they pay below the floor); budget/buff-window left " + ((elemPileCounts[elem] > farmTurns) ? (elemPileCounts[elem] - farmTurns) : 0) + " above-floor pile(s) unmined as well. Last scheduled pile est. ~" + ((farmTurns > 0) ? estimate_payout_gems(elemPiles[elem, farmTurns - 1].dist, elem) : 0) + " gems. Set crimbo26Gems_minGemsPerTurn = 0 to mine the below-floor ones anyway (more raw gems, more adventures spent), or raise it to cut deeper.", "orange");
         }
 
         // Simulated build + plan-time waters, NOT a raw read: at this point
@@ -2226,7 +2245,7 @@ void main() {
                     continue;
                 }
                 int coveredYield = 0;
-                for (int cy = elemPileCounts[elem] - resCoveredTurns; cy < elemPileCounts[elem]; cy++) coveredYield += estimate_payout_gems(elemPiles[elem, cy].dist);
+                for (int cy = elemPileCounts[elem] - resCoveredTurns; cy < elemPileCounts[elem]; cy++) coveredYield += estimate_payout_gems(elemPiles[elem, cy].dist, elem);
                 mineStart = elemPileCounts[elem] - resCoveredTurns;
                 farmTurns = (resCoveredTurns < farmTurns) ? resCoveredTurns : farmTurns;
                 print("  [Tub FAILURE] No tub granting " + cap_first(elem) + " resistance landed (" + soaksSpentCount + " spent probe(s), " + soaksTriedCount + " failed try(s)). Live res is " + realRes + " but the plan's top pile needs ~" + topReqRes + ". Mining only the " + resCoveredTurns + " tail pile(s) live res covers (~" + coveredYield + " gems est.), hardest-first inside that tail; the rest of the allocation rolls over to later elements.", "red");
@@ -2298,7 +2317,7 @@ void main() {
                     int trueReq = (LAST_GATE_REQ > 0) ? LAST_GATE_REQ : targetPile.estReqRes;
                     int trueGap = trueReq - liveAtGate;
                     int estGap = targetPile.estReqRes - liveAtGate;
-                    int gateGems = estimate_payout_gems(targetPile.dist);
+                    int gateGems = estimate_payout_gems(targetPile.dist, elem);
                     if (trueGap > 0 && trueGap <= 3) {
                         RUN_RES_GATE_WITHIN3 += 1;
                         RUN_RES_GATE_GEMS_WITHIN3 += gateGems;
@@ -2459,7 +2478,7 @@ void main() {
             for (int sp = 0; sp < elemPileCounts[elem]; sp++) {
                 LabyNode cand = elemPiles[elem, sp];
                 if (ledgerExcluded(cand.x, cand.y)) continue;
-                if (estimate_payout_gems(cand.dist) < sweepFloor) { belowFloorCount += 1; continue; }
+                if (estimate_payout_gems(cand.dist, elem) < sweepFloor) { belowFloorCount += 1; continue; }
                 blk[c] = cand;
                 c += 1;
                 if (cand.dist > elemBestDist[elem]) elemBestDist[elem] = cand.dist;
@@ -2467,7 +2486,7 @@ void main() {
             for (int sp = 0; sp < ELEM_SCRAP_COUNT[elem]; sp++) {
                 LabyNode cand = ELEM_SCRAP[elem, sp];
                 if (ledgerExcluded(cand.x, cand.y)) continue;
-                if (estimate_payout_gems(cand.dist) < sweepFloor) { belowFloorCount += 1; continue; }
+                if (estimate_payout_gems(cand.dist, elem) < sweepFloor) { belowFloorCount += 1; continue; }
                 blk[c] = cand;
                 c += 1;
                 if (cand.dist > elemBestDist[elem]) elemBestDist[elem] = cand.dist;
@@ -2561,7 +2580,7 @@ void main() {
                     // the ones inside the +3 skill-buff band.
                     RUN_SWEEP_SKIP_TOTAL += 1; // above live res - stays eligible for future runs
                     int sGap = cand.estReqRes - sLive;
-                    int sGems = estimate_payout_gems(cand.dist);
+                    int sGems = estimate_payout_gems(cand.dist, cand.element);
                     RUN_SWEEP_SKIP_GEMS += sGems;
                     if (sGap <= 3) {
                         RUN_SWEEP_SKIP_WITHIN3 += 1;
