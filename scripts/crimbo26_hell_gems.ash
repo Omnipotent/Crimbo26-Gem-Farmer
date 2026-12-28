@@ -1823,6 +1823,14 @@ void main() {
         // soaks do NOT stack coverage: double-dipping two types still yields
         // ~100 turns from the last soak, not maxExisting + 100 per soak. A
         // gear-only element (unbuffed res >= 51) needs no window at all.
+        // ADR 37 field correction: "resets to 100" holds for PLANNED soaks (the
+        // planner only schedules a type whose uptime is below 50t), but a
+        // same-type re-soak of a LIVE type at execution ADDS its duration to the
+        // remaining turns (anchor: Cocytus 56 remaining + 100 read 156 right
+        // after, 2026-12-27 second run). The additive case only ever EXTENDS
+        // coverage beyond this model (never shrinks it), so the trim stays
+        // conservative - a data-gated refinement once more refresh anchors
+        // accumulate.
         // Mid-run gate hits can still buy emergency refreshes (the safety
         // net), but the plan must not count on them. If the window cannot
         // cover the element's turns, TRIM so the plan never schedules mining
@@ -1841,7 +1849,7 @@ void main() {
         elemExistingUptime[elem] = maxExistingUptime;
         elemPreTrimBudget[elem] = elemBudget;
         if (buffWindow < elemBudget) {
-            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Buff coverage is ~" + buffWindow + " turn(s) (" + soaksNeeded + " planned soak(s) reset their own type - they do not stack), so " + elemBudget + " turns cannot all be mined buffed - trimming to " + buffWindow + " turn(s)." + ((soaksNeeded == 0 && elemUptimeShare contains elem) ? " Fair share: existing waters uptime is split between co-claimant elements instead of first-come-all." : "");
+            elemBuffWindowTrim[elem] = "  [Buff Window Trim] Buff coverage is ~" + buffWindow + " turn(s) (" + soaksNeeded + " planned soak(s); resistance does not stack - and a same-type re-soak ADDS +100t duration instead of refreshing it (ADR 37)), so " + elemBudget + " turns cannot all be mined buffed - trimming to " + buffWindow + " turn(s)." + ((soaksNeeded == 0 && elemUptimeShare contains elem) ? " Fair share: existing waters uptime is split between co-claimant elements instead of first-come-all." : "");
             elemBudget = buffWindow;
             allocatedTurns[elem] = buffWindow;
         }
@@ -1896,6 +1904,16 @@ void main() {
 
     int totalEstimatedGems = 0;
     int totalTurnsPlanned = 0;
+
+    // ADR 37: RUN-scoped (was per-element inside the walk loop): a tub position
+    // soaked by ANY element earlier this run is server-claimed from then on (the
+    // claim flag is proven NOT server-daily - ADR 36 update), so a later element
+    // re-probing it is a guaranteed 0-adventure refusal plus a noisy [Tub Spent]
+    // evidence line (2026-12-27 second run: hot re-probed (-589,-629), which
+    // stench had soaked earlier in the same run). The emergency tub path reads
+    // it too - same run scope. typesLandedThisRun stays PER-ELEMENT on purpose;
+    // see its declaration in the walk loop.
+    boolean[string] tubsSoakedThisRun;
 
     foreach idx, elem in targetElems {
         checkStop("element " + cap_first(elem) + " execution");
@@ -1978,7 +1996,7 @@ void main() {
             int up2 = active_turns_for_tub_type(uKey2);
             if (contains_text(TUB_GRANTS[uKey2], elem) && up2 > liveUptimeNow) liveUptimeNow = up2;
         }
-        print("  [Buff Window] " + cap_first(elem) + ": " + turnsForThisElem + " turn(s) planned | waters uptime now (live): " + liveUptimeNow + " turn(s) + " + elemPlannedTubSoaks[elem] + " planned soak(s); coverage ~" + elemWindowRaw[elem] + " turn(s) (soaks reset their own type - they do not stack).", "blue");
+        print("  [Buff Window] " + cap_first(elem) + ": " + turnsForThisElem + " turn(s) planned | waters uptime now (live): " + liveUptimeNow + " turn(s) + " + elemPlannedTubSoaks[elem] + " planned soak(s); coverage ~" + elemWindowRaw[elem] + " turn(s) (same-type soaks do not stack resistance; a live type's re-soak ADDS +100t uptime instead of refreshing it - ADR 37).", "blue");
         if (elemBuffWindowTrim[elem] != "") {
             print(elemBuffWindowTrim[elem], "orange");
         }
@@ -2017,7 +2035,16 @@ void main() {
             // first probed tub shadow every same-type sibling - the 2026-12-25
             // run's ~600-tub sleaze pool collapsed to exactly 1 probe per
             // granting type (2 probes, then "pool exhausted").
-            boolean[string] tubsSoakedThisRun;
+            // ADR 37: PER-ELEMENT on purpose (tubsSoakedThisRun was hoisted to
+            // run scope before the walk loop). A cross-element same-type re-soak
+            // is zero-res-gain BUT its +100t ADDITIVE uptime is legitimate
+            // coverage insurance when this element's walk outlives the live
+            // waters (2026-12-27 second run: hot's farmTurns 99 vs Cocytus 56
+            // live after stench's soak; the refresh soak cost 1 adv and bought
+            // +100t - never needed because the list ran dry at 38 mined, but
+            // cheap insurance). Globalizing this map would strip that insurance.
+            // The within-element double-dip intent (spend the slot on a different
+            // granting type so two bonuses stack) is unchanged.
             boolean[string] typesLandedThisRun;
             int soaksSpentCount = 0;
             int soaksTriedCount = 0;
@@ -2052,7 +2079,7 @@ void main() {
                         print("  [Double-Dip] First soak landed (live " + cap_first(elem) + " res " + liveForDip + " vs top-pile req ~" + topReqRes + ") - " + dipWhy + "; skipping the 2nd soak slot instead of spending an adventure on it.", "blue");
                         break;
                     }
-                    print("  [Double-Dip] First soak landed at " + liveForDip + " but the plan's top pile needs ~" + topReqRes + " - probing for a 2nd granting tub TYPE so the waters bonuses stack (same-type soaks only refresh uptime, they do not add resistance).", "orange");
+                    print("  [Double-Dip] First soak landed at " + liveForDip + " but the plan's top pile needs ~" + topReqRes + " - probing for a 2nd granting tub TYPE so the waters bonuses stack (same-type soaks do not add resistance - and a live type's re-soak ADDS +100t uptime instead of refreshing it, ADR 37).", "orange");
                 }
                 // Probe EVERY tub that grants this element's resistance until one
                 // soak actually lands. A spent or failed tub is recorded in the
@@ -2066,9 +2093,10 @@ void main() {
                     if (STOP_REQUESTED) break;
                     LabyNode soakTub = elemTubRetry[elem, rc];
                     if (tubsSoakedThisRun contains (soakTub.x + "," + soakTub.y)) continue;
-                    // A type already landed this run only REFRESHES (same
-                    // effect, zero res gain) - spend the slot on a different
-                    // granting type so double-dip actually stacks two bonuses.
+                    // A type already landed this run only REFRESHES/EXTENDS
+                    // (same effect, zero res gain, +100t ADDITIVE uptime -
+                    // ADR 37) - spend the slot on a different granting type
+                    // so double-dip actually stacks two bonuses.
                     if (typesLandedThisRun contains soakTub.element) continue;
                     if (active_turns_for_tub_type(soakTub.element) >= farmTurns + tubTurns) continue; // uptime already covers the whole plan; a short-uptime type stays refreshable as planned
                     probes += 1;
@@ -2084,6 +2112,11 @@ void main() {
                         string gElem = trim_str(group(grantM, 1));
                         preResByGrant[gElem] = get_live_resistance_levels(gElem);
                     }
+                    // ADR 37: snapshot the type's live waters turns BEFORE the
+                    // soak so a zero-gain same-type re-acquisition can be labeled
+                    // honestly below ([Tub Refresh] vs [Tub OK]). Same reader the
+                    // [Buff Window] uptime uses (have_effect + charpane tiebreak).
+                    int preTurns = active_turns_for_tub_type(soakTub.element);
                     int soakStatus = claim_poi(soakTub.actionUrl, soakTub.name, debugMode, soakTub.x, soakTub.y, "tub");
                     int probeCost = advBeforeProbe - my_adventures();
                     tubsSoakedThisRun[soakTub.x + "," + soakTub.y] = true;
@@ -2100,7 +2133,20 @@ void main() {
                         foreach gElem, gPre in preResByGrant {
                             grantDeltas += cap_first(gElem) + " " + gPre + " -> " + get_live_resistance_levels(gElem) + "; ";
                         }
-                        print("  [Tub OK] " + soakTub.name + " at dist " + soakTub.dist + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + grantDeltas + "(waters turns: " + soakEffectTurns + ").", "blue");
+                        if (preTurns > 0 && resNow == resBaseline) {
+                            // ADR 37: the type's waters was ALREADY live when this
+                            // soak landed and the farmed element's res did not move
+                            // - a zero-gain same-type re-acquisition. Re-soaking a
+                            // live type ADDS its duration to the remaining turns
+                            // instead of refreshing it (field anchor: Cocytus 56
+                            // remaining + 100 read 156 immediately after, the
+                            // 2026-12-27 second run's hot block). Still counted as
+                            // the slot's landing: the +100t uptime is coverage
+                            // insurance when the walk outlives the live waters.
+                            print("  [Tub Refresh] " + soakTub.name + " at dist " + soakTub.dist + " landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + ") but that type's Waters was already live: ZERO resistance gain (" + grantDeltas + "). Waters uptime " + preTurns + " -> " + soakEffectTurns + " - a re-soak ADDS the duration instead of refreshing it (field anchor 56+100=156, ADR 37). Counted as the slot's landing: the uptime extension is coverage insurance when the walk outlives the live waters.", "blue");
+                        } else {
+                            print("  [Tub OK] " + soakTub.name + " at dist " + soakTub.dist + " soak landed after " + probes + " probe(s) (advs spent on tubs: " + probeCost + "): " + grantDeltas + "(waters turns: " + soakEffectTurns + ").", "blue");
+                        }
                         typesLandedThisRun[soakTub.element] = true;
                         slotLanded = true;
                         break;
