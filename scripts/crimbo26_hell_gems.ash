@@ -457,18 +457,33 @@ int estimate_required_res(int dist) {
     return est;
 }
 
-// Measured payout law, calibrated from the 2026-12-23 live run's 43 cold-pile
-// anchors (ADR 21): near-origin piles (dist < ~210) pay a flat ~16-20 gems;
-// payout steps up around dist 420-520 (~20-40) and jumps to ~58-102 beyond
-// dist ~730. The old value proxy (estReqRes * 2) was LINEAR in distance, so it
-// overpaid the middle band by ~2x and promised "~80 gems" at pile #99 on a map
-// that paid 16-20 there. Law: flat 18 below dist 380, +1 gem per 7 dist above
-// it (reproduces the observed tiers: ~18 near, ~35 mid, ~70-98 far). Used for
-// VALUE only; estReqRes stays the resistance-requirement heuristic.
+// Measured payout law, REFIT 2026-12-27 from ~90 field anchors (ADR 21/22's
+// 43 cold-pile anchors + runs 2-6 + the user's two manual reviews) after the
+// triple-anchored band under-prediction (M 555-603 paid 52/56/72/72 while the
+// old linear +1/7 curve estimated 43-48, refusing piles the user had proven
+// pay above the floor). Piecewise-monotone fit to observed band means:
+// flat 18 below Manhattan 380 (near-origin piles pay 16-20); +19/100 per dist
+// up to 50 at 550; +32/100 per dist up to 98 at 700 (mid band pays mostly
+// 102, mean 98 at M 637-734); flat 98 beyond (M 790-890 mean 100; the
+// post-900 mean falls to ~84 but the curve refuses to price that decline -
+// a declining tail would break the monotonic-distance ordering the sweep's
+// dist-descending walk relies on, so the far tier stays a known +~14
+// projection optimism). The old +1/7 linear curve is superseded; its cap 120
+// was never approached (max observed actual: 102). External check 2026-12-27:
+// feygon's endless-hell-labyrinth-in-color relay sorts by SQUARED-EUCLIDEAN
+// distance as a value PROXY and its "gem words" bookmarklet is a per-element
+// title-detection vocabulary - no source publishes a per-pile value, so the
+// mean-curve + floor margin bet remains the honest model. Used for VALUE
+// only; estReqRes stays the resistance-requirement heuristic.
 int estimate_payout_gems(int dist) {
     int g = 18;
-    if (dist > 380) g += (dist - 380) / 7;
-    if (g > 120) g = 120;
+    if (dist > 380) {
+        g = 18 + (((dist - 380) * 19) / 100);
+        if (dist > 550) {
+            g = 50 + (((dist - 550) * 32) / 100);
+            if (dist > 700) g = 98;
+        }
+    }
     return g;
 }
 
@@ -1360,7 +1375,7 @@ void main() {
     // Default value floor is NOT 0. The 2026-12-23 live run proved the map pays
     // ~16-20 gems on dist < 210 piles and the old floor-0 default then spent 80+
     // adventures on them after the far-pile supply ran out. 30 estimated gems
-    // under the measured payout law (estimate_payout_gems) ~= dist >= 464: below
+    // under the measured payout law (estimate_payout_gems) ~= dist >= 444: below
     // that a pile pays less than half of a far pile's typical payout. Override in
     // BOTH directions: 0 mines every eligible pile (max raw gems, max wall-clock),
     // higher cuts deeper into the tail.
@@ -1427,7 +1442,7 @@ void main() {
     } else {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: 18 + (Manhattan dist - 380)/7 capped 120 - a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan ~590 est 47 paid 72, 2026-12-27 manual review) - the floor is a margin bet, not a guarantee.", "blue");
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
     // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
     // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
     // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
