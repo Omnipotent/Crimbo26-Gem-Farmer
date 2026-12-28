@@ -151,6 +151,18 @@ TUB_GRANTS["stench"] = "hot,spooky";
 TUB_GRANTS["cold"]   = "stench,sleaze";
 TUB_GRANTS["spooky"] = "sleaze,cold";
 TUB_GRANTS["hot"]    = "cold,spooky";
+// River each tub type soaks into + what the resulting Waters effect grants:
+// the tub's OWN element name is NOT what it grants (the Spooky Tub's Styx
+// waters grant sleaze+cold; the Cold Tub's Lethe waters grant stench+sleaze),
+// so plan lines label the river and the grant pair to keep the cross-wiring
+// honest at a glance (run 5's cold walk read "A Spooky Tub ... covers 2t"
+// and looked like a wrong-type bug until TUB_GRANTS was re-read).
+string[string] TUB_RIVER;
+TUB_RIVER["sleaze"] = "Cocytus";
+TUB_RIVER["stench"] = "Pyriphlegethon";
+TUB_RIVER["cold"]   = "Lethe";
+TUB_RIVER["spooky"] = "Styx";
+TUB_RIVER["hot"]    = "Acheron";
 
 // The five tub types, in buff-carryover chain order (ties in the global value
 // queue break toward this order).
@@ -852,7 +864,7 @@ LabyNode[int] scan_labyrinth(boolean debugMode) {
     } else if (ledChecked >= 10) {
         // Surface a negative verdict too - it is the difference between "the feed
         // knows what is spent" and "the feed does not".
-        print("[Scan] spentshared cross-check NOT confirmed (" + ledHits + "/" + ledChecked + " ledger-confirmed locations absent from the feed list) - the feed list is NOT used as a filter; the visit ledger remains the authority.", "orange");
+        print("[Scan] spentshared cross-check NOT confirmed (" + (ledChecked - ledHits) + "/" + ledChecked + " ledger-confirmed locations absent from the feed list, " + ledHits + " appear) - the feed list is NOT used as a filter; the visit ledger remains the authority.", "orange");
         if (debugMode) {
             int shMin = -1;
             int shMax = -1;
@@ -1807,13 +1819,13 @@ void main() {
             if (simTubTurnsLeft[tType] >= elemBudget) {
                 runningRes += bonus;
                 if (summary != "") summary += " + ";
-                summary += tubNode.name + " (" + simTubTurnsLeft[tType] + "t uptime covers " + elemBudget + "t)";
+                summary += tubNode.name + " (Waters of " + TUB_RIVER[tType] + ", grants " + TUB_GRANTS[tType] + "; " + simTubTurnsLeft[tType] + "t uptime covers " + elemBudget + "t)";
             } else if (runningRes < 51) {
                 soaksNeeded += 1;
                 simTubTurnsLeft[tType] = 100;
                 runningRes += bonus;
                 if (summary != "") summary += " + ";
-                summary += tubNode.name + " at (" + tubNode.x + "," + tubNode.y + ") [+1t soak -> 100t]";
+                summary += tubNode.name + " at (" + tubNode.x + "," + tubNode.y + ") [Waters of " + TUB_RIVER[tType] + ", grants " + TUB_GRANTS[tType] + "; +1t soak -> 100t]";
             }
         }
 
