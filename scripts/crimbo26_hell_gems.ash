@@ -1415,7 +1415,7 @@ void main() {
     } else {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ".", "blue");
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: 18 + (Manhattan dist - 380)/7 capped 120 - a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan ~590 est 47 paid 72, 2026-12-27 manual review) - the floor is a margin bet, not a guarantee.", "blue");
     // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
     // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
     // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
