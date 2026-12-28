@@ -1944,9 +1944,13 @@ void main() {
             }
         }
 
-        // Execution-time reallocation of freed budget: earlier elements can free
-        // adventures (Tub FAILURE forfeits, exhausted lists) that the static
-        // plan never handed on. Hand the surplus beyond this element's
+        // Execution-time reallocation of freed budget: adventures the static
+        // plan never promised to this element or any LATER one can go
+        // unpromised (Tub FAILURE forfeits upstream, exhausted or empty lists
+        // - the list-short elements may be LATER in walk order, as on the
+        // mined-out 2026-12-27 third run where hot/stench/spooky skipped with
+        // zero above-floor piles and cold/sleaze each absorbed the same
+        // unpromised surplus). Hand the surplus beyond this element's
         // allocation AND every later element's allocation to this element,
         // capped by its buff-window headroom (gear-only elements need no
         // window, so they are capped by their list instead) - never mine
@@ -1958,7 +1962,7 @@ void main() {
             if (headroom > 0) {
                 int take = (surplus < headroom) ? surplus : headroom;
                 if (take > 0) {
-                    print("  [Rollover] Earlier elements freed " + take + " adventure(s) the static plan never handed on (forfeits / short lists); this element absorbs them up to its headroom.", "orange");
+                    print("  [Rollover] " + take + " adventure(s) beyond this element's allocation and every later element's were never promised to anyone (forfeits upstream / short or empty lists - the unpromised surplus can come from SKIPPED later elements too, not just earlier); absorbed up to this element's headroom, and the eligible list may still cap the actual mining.", "orange");
                     turnsForThisElem += take;
                 }
             }
