@@ -475,19 +475,23 @@ int estimate_required_res(int dist) {
 // title-detection vocabulary - no source publishes a per-pile value, so the
 // mean-curve + floor margin bet remains the honest model. Used for VALUE
 // only; estReqRes stays the resistance-requirement heuristic.
-// ELEMENT OFFSETS (ADR 39, fitted to run 7's ~131 in-band anchors at matched
-// M 549-603, where per-element band means are tight and FLAT in M): hot 72.3
-// (n=7, range 72-74), stench 49.7 (n=30, 46-52), sleaze 43.4 (n=16, 42-52),
-// cold 59.8 (n=9, bimodal), spooky 59.0 (n=69, cluster spread 40-102) vs a
-// base curve of ~57 at band mid - hence hot +15, cold +3, spooky +2, stench
-// 0, sleaze -14. At floor 50 this REFUSES sleaze's 42-52 band (est 36-48)
-// instead of mining it at avg 44, and admits hot's 72-74 band with an honest
-// est (65-79). Within-element cluster variance (spooky 40-44 vs 84-102 at
-// identical M and identical Euclidean/Chebyshev) is per-pile/per-spawn-group
-// randomness the user suspected: no position-derived metric separates it, so
-// it stays unpriced and disclosed, not chased.
+// ELEMENT OFFSETS (ADR 39, REFIT after run 8 falsified the original hot fit):
+// the first fit used run 7's in-band anchors, but its hot sample (n=7, all the
+// (54x,1x)-(55x,4x) cluster, 72-74) was ONE cluster - run 8's hot walk (n=40,
+// M 518-548, mean 49.6, range 40-72) plus run 7's full hot set (n=59, mean
+// 60.7) pool to an offset of ~+3, not +15 (run 8 projected hot ~2538 vs 2028
+// actual at +15; ~1600 for the 31 piles admitted at +3 vs 1590 actual).
+// Pooled means: hot +3, sleaze -14 (run 7 band + run 8 mid/far 58/94 both
+// validate), cold +3, spooky +2 (run 8 spooky was B-cluster-heavy, 6 of 9
+// paid 88-90; run 7's n=69 mean 59 is the better estimate), stench 0 (run 7
+// mean 49.7 would make -7 mean-honest, but the band is exhausted this run and
+// it is one-run data - data-gated, NOT applied). Within-element cluster
+// variance (hot 40 vs 72, spooky 40 vs 102 at identical M and identical
+// Euclidean/Chebyshev) is per-pile/per-spawn-group randomness the user
+// suspected: no position-derived metric separates it, so it stays unpriced
+// and disclosed, not chased.
 int[string] ELEM_PAYOUT_OFFSET;
-ELEM_PAYOUT_OFFSET["hot"] = 15;
+ELEM_PAYOUT_OFFSET["hot"] = 3;
 ELEM_PAYOUT_OFFSET["cold"] = 3;
 ELEM_PAYOUT_OFFSET["spooky"] = 2;
 ELEM_PAYOUT_OFFSET["stench"] = 0;
@@ -1461,7 +1465,7 @@ void main() {
     } else {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond, plus per-element offsets (ADR 39): hot +15, cold +3, spooky +2, stench 0, sleaze -14 (run 7 in-band means) - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond, plus per-element offsets (ADR 39, refit after run 8): hot +3, cold +3, spooky +2, stench 0, sleaze -14 (run 7+8 pooled means - run 7's hot sample was one cluster) - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
     // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
     // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
     // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
