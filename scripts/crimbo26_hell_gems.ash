@@ -490,6 +490,21 @@ int estimate_required_res(int dist) {
 // Euclidean/Chebyshev) is per-pile/per-spawn-group randomness the user
 // suspected: no position-derived metric separates it, so it stays unpriced
 // and disclosed, not chased.
+// RUN 9 (2026-12-30, ADR 40) re-verified all five offsets across 371 field
+// anchors and changed NONE: hot +3 holds in the 3-run pool (+3.25: run 9's
+// M 533-600 sample, n=6 mean 50.3, matches run 8's 49.6); sleaze -14 sits
+// within ~2 of the pooled mean in BOTH bands (M <= 800 resid -11.8 n=17,
+// M > 800 resid +2.1 n=28); the stench -7 candidate DIED on cluster swing -
+// run 9's respawn of M 549-599 was ONE rich cluster (16 of 18 piles paid the
+// 102 cap) flipping the pooled band resid from -8 (run 7) to +42, so stench
+// stays 0 with a disclosed uncertainty band, never a single-run fit.
+// Structural findings, same run: every observed payout is EVEN (371/371,
+// range 40-102) - granularity 2 - and the observed cap is 102, so the
+// curve's flat 98 is a mean, not a ceiling; rich clusters (>= 94) pay the
+// cap at every element from M 546 up. The post-900 decline is now measured
+// at scale (resid -9 to -13 across hot/cold/spooky/stench, n=82; sleaze's
+// own -14 prices its decline) but stays UNPRICED - ADR 38's monotonicity
+// constraint on a declining tail stands (ADR 40).
 int[string] ELEM_PAYOUT_OFFSET;
 ELEM_PAYOUT_OFFSET["hot"] = 3;
 ELEM_PAYOUT_OFFSET["cold"] = 3;
@@ -1465,7 +1480,7 @@ void main() {
     } else {
         sweepFloorDesc = to_string(sweepFloor) + " (source: " + sweepFloorSource + ")";
     }
-    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond, plus per-element offsets (ADR 39, refit after run 8): hot +3, cold +3, spooky +2, stench 0, sleaze -14 (run 7+8 pooled means - run 7's hot sample was one cluster) - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer (M >= 579) is admitted.", "blue");
+    print("[Floor] minGemsPerTurn = " + minGemsPerTurn + " (source: " + minGemsSource + "). Piles estimated below this are left unmined; see each element's [Marginal] line. Leftover sweep floor: " + sweepFloorDesc + ". Est law: piecewise mean refit 2026-12-27 from ~90 anchors (ADR 38) - flat 18 below Manhattan 380, +19/100 per dist to 50 at 550, +32/100 per dist to 98 at 700, flat 98 beyond, plus per-element offsets (ADR 39, refit after run 8, re-verified by run 9's 371 anchors with no change): hot +3, cold +3, spooky +2, stench 0, sleaze -14 (run 7+8 pooled means - run 7's hot sample was one cluster) - still a MEAN curve with +/-20-45 per-pile variance, so a below-floor pile can still pay above the floor (field: Manhattan 589 est 62 paid 56 stench / 72 hot, 2026-12-27) - the floor is a margin bet, not a guarantee; at floor 50 the admission boundary is now Manhattan ~553, so every confirmed 50+ payer to date (M >= 540 after run 9) is admitted.", "blue");
     // Resistance-buff knob (ADR 34, implementing ADR 29's design): the +3
     // MP-only band (Astral Shell +1, Elemental Saucesphere +2, 10 MP each,
     // wiki-verified 2026-12-25) that the leftover sweep casts on lapse at 0
